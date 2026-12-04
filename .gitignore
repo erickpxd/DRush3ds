@@ -1,0 +1,9 @@
+/build/
+*.3dsx
+*.elf
+*.smdh
+*.jar
+*.JAR
+*.jad
+*.class
+/private/
