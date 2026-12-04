@@ -1,0 +1,2932 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..3796f96
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,9 @@
++/build/
++*.3dsx
++*.elf
++*.smdh
++*.jar
++*.JAR
++*.jad
++*.class
++/private/
+diff --git a/Makefile b/Makefile
+index b195b8c..1176872 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,43 +1,78 @@
+-# Minimal 3DS build using devkitPro's toolchain.
++# Diagnostic application using devkitPro's 3DS rules.
++.DEFAULT_GOAL := all
++.SUFFIXES:
++ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
++
+ ifeq ($(strip $(DEVKITPRO)),)
+-$(error DEVKITPRO is not set. Install devkitPro and source its environment.)
+-endif
+-ifeq ($(strip $(DEVKITARM)),)
+-$(error DEVKITARM is not set.)
++$(error DEVKITPRO is not set. See docs/BUILD.md)
+ endif
++DEVKITARM ?= $(DEVKITPRO)/devkitARM
++export DEVKITARM
+ include $(DEVKITARM)/3ds_rules
+ 
++APP ?= diagnostic
++NANOJAVA := $(ROOT)/private/Nano-Java
++ifeq ($(APP),diagnostic)
+ TARGET := DiamondRush3DS
+-BUILD := build
+-SOURCES := source
+-INCLUDES :=
++SOURCES := $(ROOT)/source
++else ifeq ($(APP),runtime)
++TARGET := DiamondRush3DS-runtime
++SOURCES := $(ROOT)/source/runtime $(foreach dir,vm util midp audio,$(NANOJAVA)/src/$(dir))
++else
++$(error Unknown APP '$(APP)'. Use diagnostic or runtime)
++endif
++PROFILE ?= release
++ifeq ($(PROFILE),release)
++OPT := -O2 -DNDEBUG
++else ifeq ($(PROFILE),debug)
++OPT := -Og -g3 -DDRUSH_DEBUG
++else
++$(error Unknown PROFILE '$(PROFILE)'. Use release or debug)
++endif
++
++BUILD := build/$(if $(filter runtime,$(APP)),runtime-)$(PROFILE)
++APP_TITLE := $(TARGET)
++APP_DESCRIPTION := Java ME $(APP) ($(PROFILE))
++APP_AUTHOR := DiamondRush3DS
+ ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+-CFLAGS := -O2 -g -Wall -Wextra -ffunction-sections -fdata-sections $(ARCH) $(INCLUDE)
+-LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections
++CFLAGS := $(OPT) -Wall -Wextra -mword-relocations -ffunction-sections -fdata-sections $(ARCH) $(INCLUDE) -D__3DS__
++ifeq ($(APP),runtime)
++CFLAGS += -std=gnu99
++endif
++LDFLAGS = -specs=3dsx.specs $(ARCH) -Wl,--gc-sections,-Map,$(notdir $*.map)
++ifeq ($(APP),runtime)
++LDFLAGS += -Wl,--wrap=native_register,--wrap=gfx_fill_rect,--wrap=gfx_blit
++endif
+ LIBS := -lcitro2d -lcitro3d -lctru -lm
+-LIBDIRS := $(CTRULIB) $(DEVKITPRO)/portlibs/3ds
+-export PATH := $(DEVKITARM)/bin:$(PATH)
++LIBDIRS := $(CTRULIB) $(PORTLIBS)
++LD = $(CC)
+ 
+-ifneq ($(BUILD),$(notdir $(CURDIR)))
+-export OUTPUT := $(CURDIR)/$(TARGET)
+-export VPATH := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+-export DEPSDIR := $(CURDIR)/$(BUILD)
+-export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
++ifeq ($(CURDIR),$(ROOT))
++ifeq ($(APP),runtime)
++ifeq ($(wildcard $(NANOJAVA)/src/pal/pal.h),)
++$(error Nano Java checkout missing. See docs/BUILD.md)
++endif
++endif
++export OUTPUT := $(ROOT)/$(BUILD)/$(TARGET)
++export VPATH := $(SOURCES) $(ROOT)/source
++export DEPSDIR := $(ROOT)/$(BUILD)
++export INCLUDE := -I$(ROOT)/source -I$(NANOJAVA)/src $(foreach dir,$(LIBDIRS),-I$(dir)/include)
+ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+-export OFILES := $(addsuffix .o,$(basename $(notdir $(wildcard $(foreach dir,$(SOURCES),$(dir)/*.c)))))
++export OFILES := $(sort portrait.o $(patsubst %.c,%.o,$(notdir $(wildcard $(addsuffix /*.c,$(SOURCES))))))
+ .PHONY: all clean
+ all: $(BUILD)
+-	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
++	@$(MAKE) --no-print-directory -C $(BUILD) -f $(ROOT)/Makefile PROFILE=$(PROFILE) APP=$(APP)
+ $(BUILD):
+ 	@mkdir -p $@
+ clean:
+-	@rm -rf $(BUILD) $(TARGET).elf $(TARGET).3dsx $(TARGET).smdh
++	@rm -rf -- build/release build/debug build/runtime-release build/runtime-debug
+ else
+ DEPENDS := $(OFILES:.o=.d)
++_3DSXFLAGS += --smdh=$(OUTPUT).smdh
+ .PHONY: all
+ all: $(OUTPUT).3dsx
+-$(OUTPUT).3dsx: $(OUTPUT).elf
++$(OUTPUT).3dsx: $(OUTPUT).elf $(OUTPUT).smdh
+ $(OUTPUT).elf: $(OFILES)
+-	$(LINK.o) $(OFILES) $(LIBPATHS) $(LIBS) -o $@
++$(OFILES): $(ROOT)/Makefile
+ -include $(DEPENDS)
+ endif
+diff --git a/README.md b/README.md
+index 200874d..37e650c 100644
+--- a/README.md
++++ b/README.md
+@@ -1,19 +1,8 @@
+-# DiamondRush3DS — POC 0 (not the commercial game)
++# DiamondRush3DS
+ 
+-A small standalone 3DS graphics/input prototype with an original placeholder tilemap. It does **not** contain or run Diamond Rush and is not a completed port.
++Protótipo de diagnóstico de vídeo e entrada para Nintendo 3DS. A tela superior exibe um tabuleiro próprio com colisão e movimento pelo direcional. START encerra o aplicativo. O protótipo ainda não executa JARs J2ME.
+ 
+-## Build
+-
+-Install devkitPro's `3ds-dev` and `3ds-citro3d` / `3ds-citro2d` packages according to currently available package names. Set `DEVKITPRO` and `DEVKITARM`, then run `make`.
+-
+-Copy `DiamondRush3DS.3dsx` to `/3ds/DiamondRush3DS/` on the SD card and launch with Homebrew Launcher. On the top screen, the yellow rectangle moves by the D-pad; START quits. The bottom console shows basic information.
+-
+-**Untested here:** this environment does not have devkitARM installed, so no `.3dsx` binary is claimed. Ask Codex to compare this scaffold with the current official devkitPro template and fix any toolchain/API changes before building.
+-
+-## Repositories for research
+-- https://github.com/rohit746/diamond-rush-web
+-- https://github.com/palaceswitcher/Diamond-Rush-Decomp
+-- https://github.com/VuqarAhadli/DRVM
+-- https://github.com/devkitPro/3ds-examples
+-
+-Do not commit or distribute commercial JARs, art, sound, maps, or game source without proper permission. Treat decompilation repositories as research, not as an automatic license grant.
++- [Compilação e instalação](docs/BUILD.md)
++- [Resultados e roteiro de teste](docs/TESTS.md)
++- [Pesquisa e decisão de arquitetura](docs/RESEARCH.md)
++- [Memória e desempenho](docs/PERFORMANCE.md)
+diff --git a/docs/BUILD.md b/docs/BUILD.md
+new file mode 100644
+index 0000000..85729b0
+--- /dev/null
++++ b/docs/BUILD.md
+@@ -0,0 +1,65 @@
++# Compilação
++
++O alvo usa ARMv6K e ABI hard-float, conforme o [template oficial](https://github.com/devkitPro/3ds-examples/blob/master/templates/application/Makefile). As duas variantes usam o mesmo alvo, sem habilitar recursos exclusivos do New 3DS. Cada variante tem seu próprio diretório de objetos.
++
++## Dependências no Linux
++
++Configure o [gerenciador do devkitPro](https://devkitpro.org/wiki/devkitPro_pacman). Em uma instalação que usa o executável `dkp-pacman`, instale o grupo `3ds-dev`. Os nomes das bibliotecas são `libctru`, `citro2d` e `citro3d`. [Receitas oficiais](https://github.com/devkitPro/pacman-packages)
++
++```sh
++sudo dkp-pacman -Syu 3ds-dev
++export DEVKITPRO=/opt/devkitpro
++export DEVKITARM="$DEVKITPRO/devkitARM"
++export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
++dkp-pacman -Q devkitARM devkitarm-rules libctru citro2d citro3d
++arm-none-eabi-gcc --version
++make PROFILE=release
++make PROFILE=debug
++sha256sum build/{release,debug}/DiamondRush3DS.3dsx
++```
++
++Use `pacman` se esse for o executável configurado para os repositórios do devkitPro. Guarde a saída da listagem de versões junto aos hashes de cada build.
++
++## Build no Docker
++
++O instalador do Ubuntu retornou HTTP 403 no terminal do usuário. Os dois builds passaram usando a [imagem oficial do devkitPro](https://hub.docker.com/r/devkitpro/devkitarm/tags/) no terminal normal do Ubuntu, com devkitARM GCC 16.1.0. Execute na raiz do projeto.
++
++```sh
++sudo docker run --rm --user "$(id -u):$(id -g)" \
++  --mount "type=bind,source=$PWD,target=/project" --workdir /project \
++  devkitpro/devkitarm:20260610 bash -c '
++    export DEVKITPRO=/opt/devkitpro
++    export DEVKITARM="$DEVKITPRO/devkitARM"
++    export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
++    arm-none-eabi-gcc --version &&
++    make PROFILE=release &&
++    make PROFILE=debug
++  '
++```
++
++O Docker informou o digest `sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5`. Para repetir a build com essa imagem fixada e registrar versões e hashes, execute `bash tools/build_3ds_docker.sh --sudo` no terminal normal do Ubuntu. Omita `--sudo` se o usuário já tiver acesso ao Docker. A imagem informou devkitARM r68-1, GCC 16.1.0, libctru 2.7.0-1, citro2d 1.7.0-1 e citro3d 1.7.1-2.
++
++| Variante | Saída | Configuração |
++| --- | --- | --- |
++| Release (padrão) | `build/release/DiamondRush3DS.3dsx` | `-O2` |
++| Debug | `build/debug/DiamondRush3DS.3dsx` | `-Og -g3`, com contagem de frames e métricas do Citro3D |
++
++Depois de gerar os binários, copie o release para `/3ds/DiamondRush3DS/DiamondRush3DS.3dsx` no SD. Para testar o debug no mesmo cartão, coloque-o em `/3ds/DiamondRush3DS-debug/DiamondRush3DS-debug.3dsx`. Abra pelo Homebrew Launcher.
++
++## Build experimental Java ME
++
++Com o checkout em `private/Nano-Java` e a biblioteca de classes gerada pelo teste de desktop, execute `bash tools/build_3ds_docker.sh --sudo --runtime` no terminal do Ubuntu. Em uma instalação devkitPro local, use `make APP=runtime PROFILE=debug` ou `make APP=runtime PROFILE=release`. As saídas ficam em `build/runtime-debug/` e `build/runtime-release/`, separadas do diagnóstico.
++
++Para o primeiro teste, coloque estes três arquivos na pasta `/3ds/DiamondRush3DS-runtime/` do cartão:
++
++- `build/runtime-debug/DiamondRush3DS-runtime.3dsx` com seu nome original.
++- `private/Nano-Java/build/classlib.jar` como `classlib.jar`.
++- O JAR local legítimo do jogo como `game.jar`.
++
++O runtime lê os dois JARs do SD. Eles ficam separados do .3dsx. O direcional envia setas, A é a ação, L/R são as teclas de menu esquerda/direita, X envia 5, Y envia `*` e START sai. O painel inferior mostra os comandos e oferece botões de toque equivalentes a L/R e SELECT.
++
++A saída de áudio usa NDSP. Para a libctru, o firmware do próprio console deve estar em `/3ds/dspfirm.cdc` no cartão. Se faltar, a documentação do devkitPro orienta usar **Miscellaneous options → Dump DSP firmware** no menu Rosalina do Luma3DS. O painel informa quando o áudio está indisponível e ainda permite jogar. [Áudio homebrew no devkitPro](https://github.com/devkitPro/3ds-examples/blob/master/audio/README.md)
++
++O modo padrão **Automático** apresenta a fase em 240×240 na tela superior e o HUD na inferior quando reconhece as chamadas de desenho do JAR Nokia 1.0.2. No diálogo da fase, a cena e o texto ficam na mesma área da tela superior e a indicação do botão vai para o rodapé da tela inferior. Menus e quadros cuja composição não foi confirmada aparecem inteiros. Solte SELECT ou toque e solte o botão de vídeo com o direcional solto para alternar entre **Automático**, **Tela inteira**, **Suave** e **Girado 1:1**. O jogo recebe um canvas de 240×320 em todos os modos.
++
++**A** é ação, **B** é voltar, **X** responde ao aviso **Press 5** e **Y** envia `*`. Para enviar `0`, segure **SELECT** enquanto aperta **Y**. Esse atalho não troca o modo de vídeo. Toque em **Volume** para alternar entre 100%, 150% e 200%. O padrão é 200%, o dobro do ganho anterior antes do limitador de picos.
+diff --git a/docs/PERFORMANCE.md b/docs/PERFORMANCE.md
+new file mode 100644
+index 0000000..e0dff3b
+--- /dev/null
++++ b/docs/PERFORMANCE.md
+@@ -0,0 +1,21 @@
++# Desempenho
++
++O protótipo usa um tabuleiro de 300 bytes e desenha 301 retângulos por quadro. A capacidade do Citro2D foi ajustada para esse total. A biblioteca dimensiona os buffers de vértices e índices em função dessa capacidade. O armazenamento do tabuleiro e o desenho não usam alocação explícita no loop da aplicação. [Implementação de C2D_Init](https://github.com/devkitPro/citro2d/blob/master/source/base.c)
++
++O diagnóstico sincroniza a renderização com o Citro3D. A variante debug imprime uma amostra a cada 120 quadros renderizados. O cronômetro de desenho cobre a fila do Citro3D, incluindo a transferência de tela. O cronômetro de processamento cobre o trabalho de submissão do quadro no Citro3D. As amostras exibidas não representam o tempo total da lógica nem um perfil de distribuição de frames. [Implementação dos cronômetros](https://github.com/devkitPro/citro3d/blob/master/source/renderqueue.c)
++
++Faltam medições físicas de pico de heap, memória linear e VRAM, além de tempos de CPU e GPU no Old 3DS. Para o runtime, meça separadamente o início da VM, decodificação de imagens e jogabilidade. Registre as alocações da VM e a memória linear e VRAM disponíveis nos pontos de maior uso. Preserve o relógio do MIDlet e avalie o custo de apresentar regiões alteradas antes de escolher o caminho de renderização. A taxa de atualização do jogo ainda precisa ser medida.
++
++Para a variante ViMAP `(a)`, a soma dos PNGs em RGBA8 seria de 2218016 bytes se todos estivessem decodificados ao mesmo tempo. A maior entrada descompactada do ZIP tem 122402 bytes. São estimativas de componentes. O pico de RAM depende dos recursos carregados ao mesmo tempo, do decodificador, das texturas da GPU, do heap da VM e das pilhas.
++
++Para a edição Gameloft 1.0.2 validada no desktop, um framebuffer de 240×320 ocupa 153600 bytes em RGB565, antes de alinhamento e buffers adicionais. Na tela superior do 3DS, manter a proporção e exibir toda a imagem na orientação normal resulta em 180×240. RGB565 e o reescalonamento precisam de teste visual e medição em hardware antes da escolha do formato do runtime.
++
++O diagnóstico de retrato aloca sob demanda uma textura 256×512 em RGB565 (262144 bytes de memória linear). O padrão de teste usa um buffer temporário de 153600 bytes durante o primeiro SELECT, liberado após o empacotamento. A textura é enviada ao cache da GPU uma vez e reutilizada. O custo de converter quadros produzidos por uma VM em tempo real ainda não foi medido.
++
++O runtime experimental configura 8 MiB de heap Java a partir da configuração host validada. Usa uma textura RGB565 de 256 KiB e converte diretamente do buffer da VM para ela, sem buffer de conversão intermediário. A cadência é a de apresentação do MIDlet. O host do Nano Java relatou 319 apresentações em 16038 ms, aproximadamente 19,9 fps, para o roteiro de desktop. Isso é uma contagem de apresentações nesse teste, sem medida de desempenho no Old 3DS.
++
++Os modos de vídeo reutilizam a mesma textura e o mesmo canvas. A filtragem e a rotação são feitas no GPU. Ao alternar, o último quadro é reapresentado sem nova conversão ou cópia. O custo no Old 3DS ainda precisa ser medido.
++
++O painel inferior só é desenhado quando seu estado muda. O mixer NDSP usa três blocos de 512 quadros estéreo PCM16 a 32768 Hz, somando 6144 bytes de memória linear. A fila cheia representa cerca de 47 ms de áudio. O custo de mixagem e o risco de falhas durante carregamento de fases ainda precisam de medição no Old 3DS.
++
++O modo Split HUD apresenta três regiões da mesma textura e não aloca outro framebuffer. A fase usa 240×240 na escala 1:1. A comparação dos pixels das barras acontece durante a conversão, apenas no modo dividido, e evita a renderização do painel quando o HUD e os controles não mudam. O custo dessa comparação e da apresentação em duas telas ainda não foi medido em hardware.
+diff --git a/docs/RESEARCH.md b/docs/RESEARCH.md
+new file mode 100644
+index 0000000..7a06d97
+--- /dev/null
++++ b/docs/RESEARCH.md
+@@ -0,0 +1,58 @@
++# Pesquisa e decisão de arquitetura
++
++## Referências
++
++| Projeto | Proveniência e versão | Arquitetura e licença observada |
++| --- | --- | --- |
++| [rohit746/diamond-rush-web](https://github.com/rohit746/diamond-rush-web) | Gameloft, Nokia J2ME 1.1.6, viewport 320×240 segundo o mantenedor | TeaVM traduz o bytecode para JavaScript, com implementações de MIDP 2.0, RMS e MMAPI no navegador. MIT para componentes próprios. A árvore de jogo decompilada está explicitamente fora dessa licença. |
++| [palaceswitcher/Diamond-Rush-Decomp](https://github.com/palaceswitcher/Diamond-Rush-Decomp) | Gameloft, Sony Ericsson S700 1.2.0, variante sem cadeado segundo o mantenedor | Decompilação Java ME voltada a Eclipse e KEmulator, com árvore de recursos. A raiz consultada não exibe arquivo de licença. |
++| [VuqarAhadli/DRVM](https://github.com/VuqarAhadli/DRVM) | Ferramenta independente com extração do jogo no repositório. A versão do JAR não foi confirmada. | GPL-3.0 para o projeto C++20, que usa CMake e OpenSSL. Inclui desmontador e VM em desenvolvimento. O mantenedor descreve execução de classes sem bibliotecas externas. A licença da ferramenta não estabelece direitos sobre os arquivos extraídos. |
++
++A busca por `Diamond Rush Nintendo 3DS homebrew port` e `DiamondRush3DS` não confirmou um port 3DS mantido com release .3dsx. É uma conclusão limitada ao material encontrado. A versão web usa APIs do navegador. O [FreeJ2ME para libretro](https://github.com/libretro/docs/blob/master/docs/library/freej2me.md) depende de um processo Java separado, útil como referência de desktop. [SquirrelJME](https://github.com/SquirrelJME/SquirrelJME) é um candidato a avaliar como VM embarcada. A documentação consultada não confirmou execução desse título no Old 3DS.
++
++## Decisão
++
++Seguir com um runtime J2ME que carregue o JAR legítimo do usuário como entrada local. Assim, regras, estados e timing vêm do bytecode original. Uma reconstrução em C ou C++ teria menor custo de execução em potencial, mas exigiria reproduzir o jogo e validar manualmente a equivalência de regras, mapas, eventos e temporização. O diagnóstico atual mede apenas a camada de vídeo e entrada do 3DS.
++
++O primeiro alvo recomendado é o Nokia 1.1.6 porque a referência web descreve seu viewport, as APIs de que depende e um método de teste diferencial. A variante 1.2.0 exige um levantamento independente do manifesto e das dependências. Antes de escolher definitivamente uma VM, valide ciclo do MIDlet, Canvas e eventos de teclado com um MIDlet próprio, depois prove inicialização e navegação com o JAR legítimo e registre o custo no Old 3DS. O protótipo da VM deve expor erros de API ausente durante a validação. RMS e áudio exigem testes próprios.
++
++## Inventário dos arquivos locais
++
++Os seis JARs fornecidos identificam `ViMAP`, versão `2.0.0`, entrada `app.StartMidlet`, perfil MIDP 2.0 e configuração CLDC 1.0. Nenhum corresponde aos alvos Gameloft identificados nas referências. A comparação local direta das versões Nokia 1.1.6 e Sony Ericsson 1.2.0 segue pendente.
++
++| Sufixo do arquivo | Imagens compatíveis com perfil de tela | Dados descompactados no ZIP | PNGs em RGBA8 simultaneamente |
++| --- | --- | ---: | ---: |
++| `(a)` | 320×240 | 579584 B | 2218016 B |
++| Sem sufixo e `(a1)` | 240×320 | 565734 / 565403 B | 2230144 B |
++| `(a2)` | 360×640 | 653188 B | 4129200 B |
++| `(a3)` e `(a4)` | 240×400 | 567515 / 570017 B | 2333600 B |
++
++As dimensões vêm de cabeçalhos de imagens. O viewport efetivo precisa de execução para ser confirmado. Os seis arquivos contêm 42 classes cada (formato major 45), imagens PNG em entradas separadas, um WAV por variante, metadados ZIP e configurações. Os pools de constantes sugerem dependências de LCDUI, Sprite, RecordStore, MMAPI, HTTP e SAX. Isso indica candidatos a dependências; a análise estática não confirma quais caminhos são executados.
++
++A variante ViMAP `(a)` foi escolhida para um teste de referência por ter imagens de 320×240. O usuário conseguiu abri-la no FreeJ2ME-Plus e confirmou visualmente que se trata de outro jogo. O alvo volta a ser o Diamond Rush da Gameloft, edição Nokia 1.1.6 descrita em [diamond-rush-web](https://github.com/rohit746/diamond-rush-web). O repositório web exige o JAR original para executar o jogo. O checkout e o teste do runtime do jogo só serão úteis quando esse arquivo estiver disponível. O [roteiro ViMAP](VIMAP.md) registra o teste separado.
++
++O inventário pode ser repetido com `python3 tools/jar_report.py /caminho/privado/*.jar`. O utilitário lê o ZIP sem executar classes ou extrair arquivos. Sua saída vai para stdout e inclui metadados locais. Guarde a saída completa em local privado se precisar persistir o relatório.
++
++## Edição Gameloft disponível para testes
++
++O JAR local `DiamondRush_Nokia_N95_EN_IGP_102.jar` declara Gameloft SA, versão 1.0.2, MIDP 2.0, CLDC 1.0 e classe principal `GloftDIRU`. O SHA-256 `2e55649f88ff74f29b269ac4161e04dede4169f4371d1e32ad0f0e01d635fdd0` é diferente do hash da 1.1.6 publicada como referência no repositório web. A análise estática encontrou 11 classes, recursos PNG, recipientes `.f` e `.bin`, e referências a GameCanvas, MMAPI e RMS. O teste de desktop confirmou jogabilidade inicial em 240×320. Esta é a edição de referência executável disponível no workspace.
++
++O port seguirá a estratégia de carregar um JAR local em um runtime Java ME. [SquirrelJME NanoCoat](https://github.com/SquirrelJME/SquirrelJME) é o candidato inicial porque seu motor em C pode executar sem uma JVM do sistema e o projeto já fornece uma fronteira Libretro. O primeiro teste dessa VM deve medir se o JAR abre a fase e confirmar as lacunas de compatibilidade antes da integração completa. O FreeJ2ME-Plus continua sendo a referência de desktop. Nenhuma VM foi ligada ao .3dsx nesta iteração.
++
++O [Buildbot oficial](https://buildbot.libretro.com/nightly/linux/x86_64/latest/) lista `squirreljme_libretro.so.zip` para Linux x86-64. O core também procura a biblioteca de classes do SquirrelJME em JARs separados. Use o core e a biblioteca da mesma revisão quando possível. O alvo `romRelease` descrito pelo projeto produz a biblioteca otimizada. O teste deve confirmar que o jogo abriu, pois inicializar o core sem conteúdo só verifica o frontend. Não encontrei um core SquirrelJME na listagem oficial de nightly para 3DS consultada. [Informações do core](https://github.com/libretro/libretro-super/blob/master/dist/info/squirreljme_libretro.info) · [Instruções de build](https://github.com/SquirrelJME/SquirrelJME/blob/trunk/building.mkd)
++
++A tentativa de baixar o core Linux terminou com `curl: (6) Could not resolve host: buildbot.libretro.com` na sessão do agente. Nenhuma execução do NanoCoat foi observada.
++
++O checkout local do SquirrelJME foi confirmado na revisão `76f78ede288cf6625dbf3725e26996c8918a5870`. O código reconhece o alvo Nintendo 3DS e registra limitações de pthreads do devkitPro. O launcher nativo e o alvo `romRelease` compilaram no Linux. A execução de JAR externo bateu em uma função ainda sem implementação no caminho de boot. O frontend Libretro dessa revisão usa o mesmo caminho. Uma revisão ou VM candidata deve passar primeiro pelo teste de JAR externo no desktop antes de virar dependência do build ARMv6K.
++
++## Candidato seguinte para o runtime nativo
++
++A investigação do NanoCoat também encontrou a função `sjme_nvm_rom_suiteFromMerge` sem implementação. Ela seria chamada para combinar a biblioteca Java ME com o JAR após corrigir o carregador. Isso torna insuficiente resolver apenas o primeiro aborto.
++
++[Nano Java 2.x](https://github.com/mostazaniikkkk/Nano-Java) é o novo candidato de teste. O upstream declara VM portátil em C, biblioteca CLDC/MIDP, GameCanvas, RMS e MMAPI. A versão 2.x nasceu para Nintendo DS e tem um frontend Linux sem janela, com entrada programável e captura de vídeo e áudio. A licença do projeto é CC0 com uma licença separada para a fonte embutida. A adaptação para 3DS ainda exige uma camada de plataforma própria, em especial para vídeo, entrada, tempo, armazenamento e áudio. O host primeiro precisa demonstrar a abertura do JAR 1.0.2 e a chegada à primeira fase.
++
++## Camadas de desenho antes da composição
++
++No JAR Nokia 1.0.2, o Nano Java recebe chamadas distintas para desenhar a fase e o HUD num buffer intermediário de 240×320. A fase usa uma área de desenho de 240×240 nas linhas 40–279. Os ícones da barra inferior começam na linha 277, o que explica o vazamento de três linhas para a tela superior quando o recorte é feito sobre o quadro final. O jogo reaproveita o conteúdo das barras entre quadros. No teste, as primeiras chamadas pintaram o fundo e os contadores, e alguns quadros seguintes redesenharam apenas os ícones. O diálogo observado seguiu outro caminho de desenho.
++
++O protótipo Linux identifica a chamada do HUD pela pilha da VM dessa versão exata do JAR. Ele repete os comandos do HUD num buffer persistente e captura a área da fase antes da primeira chamada do HUD no quadro. As duas imagens são locais e vêm da execução do JAR. Para o Old 3DS, a cópia do diagnóstico pode ser reduzida preservando apenas as linhas de sobreposição e reutilizando o upload de vídeo existente. Antes de adotar essa otimização, é preciso medir transições e outras fases para confirmar os limites da sobreposição.
+diff --git a/docs/TESTS.md b/docs/TESTS.md
+new file mode 100644
+index 0000000..4cf1177
+--- /dev/null
++++ b/docs/TESTS.md
+@@ -0,0 +1,193 @@
++# Registro de testes
++
++| Comando | Resultado observado |
++| --- | --- |
++| `make` no scaffold recebido | Saída 2. `DEVKITPRO is not set. Install devkitPro and source its environment.` |
++| `curl -IL` para `pkg.devkitpro.org` e `raw.githubusercontent.com` | Saída 6 em ambos. `Could not resolve host`. |
++| `git ls-remote https://github.com/devkitPro/3ds-examples.git HEAD` | `Could not resolve host: github.com`. |
++| `docker run --rm devkitpro/devkitarm:latest arm-none-eabi-gcc --version` | Saída 1. `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock`. |
++| Build no Docker com `devkitpro/devkitarm:20260610` | Saída 1 antes de baixar a imagem. A sessão bloqueou `sudo -n` com `no new privileges` e negou acesso ao socket do Docker na tentativa sem `sudo`. |
++| `make PROFILE=release` e `make PROFILE=debug` após a alteração | Saída 2 em ambos. `DEVKITPRO is not set. See docs/BUILD.md`. |
++| `env DEVKITPRO=/opt/devkitpro make PROFILE=release` | Saída 2. `No rule to make target '/opt/devkitpro/devkitARM/3ds_rules'`. |
++| `git rev-parse --show-toplevel` | `fatal: not a git repository (or any of the parent directories): .git`. |
++
++## Build confirmado no terminal do Ubuntu
++
++A imagem `devkitpro/devkitarm:20260610` foi baixada no terminal do usuário. A primeira execução retornou `arm-none-eabi-gcc: command not found`. Com `PATH` explícito, devkitARM GCC 16.1.0 compilou e linkou os dois perfis e o empacotador gerou os dois .3dsx. A sessão conferiu os binários presentes no workspace com `file` e `sha256sum`.
++
++| Perfil | Tamanho | SHA-256 |
++| --- | ---: | --- |
++| Release | 148420 bytes | `f87027f4a454c0e99538c2e517391e91082b0425023654edc0adc0b8fbc61220` |
++| Debug | 148796 bytes | `388bc123e9a42b4be9bc50ac128da4795dfc840bed1b6bf2481547aa7984a200` |
++
++No release, `readelf -A` indica ARMv6K para `main.o` e ARMv7 para o ELF final. O mapa confirma a seleção da multilib `armv6k/fpu` do devkitARM. A origem do atributo agregado ARMv7 ainda não foi isolada. A compatibilidade em execução continua pendente do teste físico.
++
++## Roteiro pendente em hardware
++
++1. Execute o debug no Old 3DS. A tela superior deve mostrar o tabuleiro e o quadrado amarelo. A inferior deve mostrar o texto de diagnóstico.
++2. Pressione cada direção. Cada toque deve avançar uma célula livre. Tente atravessar as bordas ou a parede da linha 10 e passe pela abertura na coluna 9. Confira se o contador e a posição mudam na tela inferior.
++3. Suspenda pelo HOME e retome onde o ambiente permitir. Pressione START, confira o retorno ao launcher e abra novamente.
++4. Repita com o release no Old 3DS. Repita a sequência no New 3DS para verificar compatibilidade. Registre modelo, versão do launcher, variante e hash, além de foto ou mensagem de erro se houver falha.
++
++Após a cópia verificada para o SD, o usuário confirmou que o debug abriu no **Old 3DS**, exibiu o tabuleiro e funcionou conforme o teste combinado de direcional, colisão e saída com START. Registro baseado no relato do usuário. Suspensão, release e teste no New 3DS seguem pendentes.
++
++## Inventário de JAR no Linux
++
++- `unzip -tq` passou nos seis arquivos fornecidos, incluindo a verificação de CRC.
++- `python3 tools/jar_report.py ./*.jar` retornou seis relatórios sem erros. Foram lidas 252 tabelas de constantes de classes e os cabeçalhos dos recursos pertinentes.
++- `python3 tools/jar_report.py Makefile` retornou saída 1 e um erro JSON de arquivo ZIP inválido.
++- A inspeção foi estática. O boot de um MIDlet no 3DS segue pendente.
++- Depois da inspeção, o usuário abriu ViMAP `(a)` no desktop e confirmou que era um jogo diferente. Nenhum JAR Gameloft 1.1.6 foi encontrado no workspace.
++
++## Gameloft 1.0.2 no desktop
++
++- `unzip -tq` e `tools/jar_report.py` passaram no arquivo fornecido.
++- Verifiquei o SHA-256 do ZIP oficial do FreeJ2ME-Plus 1.52 e comparei os JARs extraídos com as entradas no ZIP.
++- O frontend AWT reiniciou para aplicar a codificação esperada na primeira tentativa. Com a codificação explícita, parou com `java.awt.AWTError: Can't connect to X11 window server using ':0'`.
++- Usei a interface Java Libretro sem janela. A configuração 320×240 cortou a parte inferior da interface. Em 240×320, os quadros mostraram o menu completo, carregamento, primeira fase, movimento à direita e chegada a um checkpoint. O áudio estava desativado. Persistência entre sessões e desempenho no 3DS continuam pendentes.
++
++O teste é reproduzível com o frontend Java da distribuição oficial e o JAR local:
++
++```sh
++python3 tools/test_j2me_desktop.py \
++  /caminho/privado/freej2me-lr.jar \
++  DiamondRush_Nokia_N95_EN_IGP_102.jar \
++  --width 240 --height 320 --keys 9 9 9 7 9 7 9 7 3 3 3 3 16 16 2
++```
++
++O roteiro simula teclas e captura quadros em `private/`. A navegação depende da temporização e o sucesso do processo indica que os quadros foram recebidos. A confirmação da fase e da movimentação foi visual. [Protocolo do frontend](https://github.com/TASEmulators/freej2me-plus/blob/1.52/src/org/recompile/freej2me/Libretro.java)
++
++O FreeJ2ME criou arquivos RMS depois do teste com checkpoint. Reabri o JAR em um processo novo, copiando apenas a pasta RMS com `--save-from`. O menu exibiu `New Game` e a primeira fase começou pelo tutorial. A existência dos arquivos confirma gravação no desktop, mas o teste não demonstrou retomada do checkpoint depois de fechar o processo. O teste havia encerrado o emulador após capturar os quadros; um roteiro com saída limpa pelo menu do jogo segue pendente.
++
++## Diagnóstico de vídeo em retrato
++
++O teste C no Linux passou com AddressSanitizer e UndefinedBehaviorSanitizer. Ele verifica a ordem de todos os pixels, a preservação do preenchimento e a proporção. A primeira execução falhou porque o LeakSanitizer não conseguiu operar sob a sessão isolada. A repetição usou `ASAN_OPTIONS=detect_leaks=0`.
++
++```sh
++test_dir=$(mktemp -d)
++cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined \
++  -Isource source/portrait.c tools/test_portrait.c -o "$test_dir/test_portrait" &&
++ASAN_OPTIONS=detect_leaks=0 "$test_dir/test_portrait"
++```
++
++A primeira tentativa de build ARM parou por falta de acesso ao socket Docker nesta sessão. O usuário executou o script no terminal do Ubuntu e os dois .3dsx foram gerados. A sessão confirmou o formato 3DSX, a presença de `portrait.o` em ambos os perfis e de `portrait_pack_rgb565` no ELF debug.
++
++| Perfil | Tamanho | SHA-256 |
++| --- | ---: | --- |
++| Release | 154308 bytes | `fe47dc38898555b016ba943b8ab6d7a9c9292660f0d1bed5fbfc6629f662d355` |
++| Debug | 154332 bytes | `cc8795cb7760aa182768222cdb8e58aeb9219592438c42b7a624e67e5a7722de` |
++
++O usuário confirmou que realizou com sucesso o teste do debug no Old 3DS. O roteiro consistiu em alternar com SELECT entre tabuleiro e retrato, conferir a borda branca e os quadrantes vermelho e verde acima de azul e amarelo, e sair com START. O resultado é baseado no relato do usuário. O release, o New 3DS e o vídeo alimentado pela VM ainda precisam de validação.
++
++## Preparação do NanoCoat no Linux
++
++O checkout local na revisão `76f78ed` está disponível. Na sessão do agente, CMake, Ninja e JDK 11 estão ausentes. A consulta do APT mostra candidatos para os três pacotes. A tentativa sem privilégios de baixar CMake falhou com `Temporary failure resolving 'br.archive.ubuntu.com'`. O script de build e execução ainda não pôde completar a primeira etapa nesta sessão.
++
++No terminal normal do Ubuntu, instale os pré-requisitos e execute:
++
++```sh
++sudo apt install cmake ninja-build openjdk-11-jdk
++bash tools/test_nanocoat.sh
++```
++
++O script compila o launcher C e a biblioteca otimizada, separadamente, dentro de `private/nanocoat-host/`. Depois abre o JAR original local. O primeiro build da biblioteca baixa o Gradle e dependências. Para validar a compatibilidade, registre se o jogo chega ao menu e à primeira fase, ou a primeira mensagem de erro. [Documentação de build do SquirrelJME](https://github.com/SquirrelJME/SquirrelJME/blob/76f78ede288cf6625dbf3725e26996c8918a5870/building.mkd)
++
++O usuário executou o script no terminal do Ubuntu. O launcher compilou e o Gradle 7.6.6 terminou com `BUILD SUCCESSFUL`, 411 tarefas e duração de 3m17s. O JAR otimizado `squirreljme-0.3.1-fast.jar` foi gerado e passou em `unzip -tq`. As mensagens sobre Huffman e timestamp vieram do escritor ZIP Java na etapa de build.
++
++Na execução, o NanoCoat abortou em `src/romSuiteZip.c:452`, na função `sjme_nvm_rom_zipSingleSuiteInit`, que contém um TODO fatal e retorna “não implementado”. Reproduzi o mesmo aborto com um JAR mínimo criado localmente, sem classes ou recursos do jogo. O teste mostrou que a falha está na abertura de JAR externo antes do início do MIDlet. O frontend Libretro da mesma revisão também encaminha o conteúdo externo com `-jar`, usando o mesmo caminho de boot.
++
++## Preparação do Nano Java
++
++O clone do upstream pelo terminal do agente falhou com `Could not resolve host: github.com`. O Ubuntu oferece um pacote `openjdk-8-jdk`, ausente na sessão. O [Makefile upstream](https://github.com/mostazaniikkkk/Nano-Java/blob/main/Makefile) usa alvos `classlib`, `host` e `test`. O roteiro local segue esses alvos e executa o JAR 1.0.2 com capturas privadas.
++
++```sh
++sudo apt install openjdk-8-jdk
++bash tools/test_nanojava.sh
++```
++
++O usuário executou o script com OpenJDK 8 e o checkout Nano Java `12e4f9bcd8dd898ae84a9d9bc16680d40b0a2784`. Os 7 testes upstream passaram. O compilador registrou um aviso de fallthrough em `src/audio/synth.c`. Conferi as capturas em 240×320 na pasta privada: elas mostraram o menu completo, a primeira fase e a chegada ao checkpoint após comandos. O WAV estéreo a 32768 Hz continha 164275 amostras não nulas entre 1048786 amostras totais, com pico absoluto de 24300. Isso confirma saída de áudio no teste Linux, com o sintetizador de desktop.
++
++## Integração Nano Java no 3DS
++
++A implementação experimental usa o código portátil do Nano Java, carrega os JARs separados e apresenta os quadros da VM pelo Citro2D. O teste C foi repetido com sanitizadores e passou também na conversão das cores RGB555 utilizadas pelo Nano Java. Não foram encontrados nomes duplicados entre os objetos C selecionados. O script Docker passou na verificação de sintaxe, mas a chamada ao Docker nesta sessão falhou por permissão no socket.
++
++No terminal do usuário, a primeira compilação ARM do runtime parou em `runtime_3ds.c` com `conflicting types for 'Thread'`. Os avisos de parâmetros não usados no Nano Java não interromperam o build. A correção separou a inicialização e o controle da VM em `nanojava_bridge.c`, que não inclui libctru. A ponte compilou no Linux com `-Werror` e, ligada ao frontend host do Nano Java, carregou o JAR, apresentou 81 quadros em quatro segundos e encerrou com status 0 a pedido do teste.
++
++A repetição do build ARM passou nos dois perfis. Confirmei localmente que os dois produtos são 3DSX e que o ELF debug exporta `nanojava_run`, `vm_boot` e `portrait_pack_ds_rgb555`. O SD estava disponível somente para leitura nesta sessão e a pasta do runtime ainda não existia.
++
++| Perfil | SHA-256 |
++| --- | --- |
++| Debug | `64fed3bdbc6967dfde50f12c879831e82b7111b6892ac7b714dc0121d5410f1c` |
++| Release | `f9d6878fa6d17446a2fa05b1ea764ca781e9a1acd415a52d80c1d0d77435779e` |
++
++Depois do build, teste primeiro o perfil debug no Old 3DS. Confira abertura até o menu, escolha de som desligado, primeira fase, movimento e saída com START. Se houver falha, registre o texto da tela inferior. Testes físicos de RMS, áudio e desempenho seguem pendentes.
++
++O usuário confirmou que o jogo funcionou no Old 3DS e observou que a imagem em retrato ficava pequena. A revisão seguinte mantém o modo padrão e acrescenta filtro linear e rotação 1:1. As opções precisam de novo build ARM e teste físico. Ao alternar com SELECT, confira o HUD inteiro nos três modos. No modo girado, confira que o direcional acompanha as direções visuais. Confira também a volta ao retrato e a saída com START.
++
++A primeira compilação dos modos de vídeo parou com `'KEY_DPAD' undeclared` na libctru 2.7.0-1. A correção usou `KEY_DUP`, `KEY_DDOWN`, `KEY_DLEFT` e `KEY_DRIGHT`. Após o rebuild, o SHA-256 do debug e da cópia no SD coincidiu em `96141c19d6f792c20516692f88f290d8c54731711e5a633dfaa0884fc3fe97c8`. A foto do console mostrou a primeira fase e o console debug ocupando a tela inferior. A foto confirma o modo retrato. Os outros modos ainda precisam de confirmação física.
++
++## Painel inferior e áudio NDSP
++
++O painel usa a tela de toque para os comandos de menu esquerdo/direito e a troca de vídeo. Ele recebe os rótulos do MIDlet e atualiza apenas quando algo muda. Os logs de rotina ficam ocultos durante a apresentação do painel. Erros fatais voltam ao console de texto.
++
++O mixer compilou em Linux com AddressSanitizer e UndefinedBehaviorSanitizer e passou no teste de silêncio inicial, PCM estéreo, controle de volume, sequência MIDI e parada. Confirmei que `/3ds/dspfirm.cdc` já existe no cartão do usuário.
++
++Os perfis ARM debug e release foram gerados no terminal do usuário. O ELF debug contém `runtime_panel_draw`, `runtime_audio_init` e `audio_mixer_render`. Seu .3dsx tem SHA-256 `44e6ff12003f61103157ead51e3f24dff5518b3f354e0a3cac26a47c5fe00dec`; o release tem `0ba80ef4e52380f6a67f417b5dcc97e0ab6e5ad334e0c650c4774b7da0d90cab`. O SD estava com a versão anterior e somente leitura nesta sessão. A validação dos alto-falantes, do toque e da qualidade dos modos de vídeo no Old 3DS continua pendente.
++
++## HUD em duas telas
++
++O usuário confirmou que a revisão anterior ficou boa e sugeriu tirar as barras da tela superior. As linhas de separação foram conferidas nos quadros locais do Nano Java. O modo opcional reserva as linhas 0–39 e 280–319 para a tela inferior e as linhas 40–279 para a fase. O teste C com sanitizadores passou na conversão de cores, nos limites dos recortes e na detecção de alterações em cada barra. Mudanças só na fase não sinalizam alteração no HUD.
++
++O build ARM passou no terminal do usuário. O ELF debug contém o rótulo `Split HUD 1:1`. O SHA-256 do debug é `9ea2daec165923fad5954237881f34149f4d800d6594b021071bc6f93bbc6f70` e o do release é `60e94525e99378e9b599b246ca328f9338534b0c81cea15ef2f0acf4f4b62719`. Na verificação desta sessão, o cartão montado ainda apresentava o hash do debug anterior. A execução do modo dividido em hardware ainda precisa de confirmação.
++
++No primeiro teste físico, entre na fase antes de selecionar **Split HUD 1:1** e confira as duas barras. Colete um item para conferir a atualização dos contadores e pressione SELECT novamente para verificar a volta ao quadro inteiro. Teste também os atalhos de toque e o áudio dessa revisão.
++
++## Apresentação automática e volume
++
++O teclado numérico experimental foi removido a pedido do usuário. O painel dá acesso aos comandos contextuais e ao volume. **X** mantém o mapeamento para o dígito 5, e **B** usa o mesmo comando de voltar de R. O teste C passou no Linux com sanitizadores, incluindo a verificação do ganho em 100% e 200%. A detecção de HUD passou em um teste com 16 capturas locais. Reconheceu os dois quadros da primeira fase com HUD e manteve a apresentação inteira na abertura, nos menus, no carregamento e no diálogo.
++
++Os dois perfis ARM passaram no terminal do Ubuntu. Confirmei os símbolos do detector e do ganho no ELF debug e que o arquivo no SD é idêntico ao novo debug.
++
++- Debug: `2dec5e60f72cb80320e1ee034fbe84bb783b2a261e6b2a1bd09756380bfe99d4`.
++- Release: `b62c5c8f67da3ae747f3a222b9ae08f24b05e83fa26f97dfffe6ccf03b7d7c0b`.
++
++Em hardware, confira se o modo Automático entra e sai do HUD separado nos momentos certos, se X responde ao **Press 5** e se o padrão de 200% é audível sem distorção. Outras fases ainda não foram avaliadas com o detector. **Tela inteira** é a opção manual para voltar à apresentação completa.
++
++O usuário relatou recortes no menu e elementos do HUD aparecendo em cima. A revisão corretiva volta a usar quadro inteiro por padrão. O modo dividido é opcional e só recorta após detectar as duas barras. O detector exige uma margem preta em quatro linhas consecutivas, e o teste de geometria passou no Linux com sanitizadores. O botão **Y** envia `*` e **SELECT+Y** preserva o `0`. A verificação em hardware deve cobrir menu inicial, troca de modo, retorno da fase ao menu e os dois atalhos de Y. O novo build ARM ainda não foi validado.
++
++## Protótipo de camadas no Linux
++
++```sh
++bash tools/test_nanojava.sh --trace-draw
++```
++
++O script verifica o SHA-256 do JAR 1.0.2, executa os testes existentes do Nano Java e compila um binário de diagnóstico com `-Werror`. A saída em `private/nanojava-test.*` inclui `draw.tsv`, `stage-layer.ppm` (240×240) e `hud-layer.ppm` (240×83). O script exige as duas imagens para retornar sucesso. Cada linha `hud` do log registra o quadro, o tempo, o número de chamadas, as divergências nos pixels das barras, as divergências na fase fora da sobreposição e os pixels alterados na faixa de sobreposição.
++
++Os 7 testes do Nano Java passaram. Duas execuções do diagnóstico identificaram 37 quadros jogáveis em 318 e 35 em 319. Fora da faixa de sobreposição, as barras e a fase coincidiram pixel a pixel com as regiões correspondentes do quadro original em todos os 72 quadros identificados. A faixa de sobreposição teve até 190 pixels alterados pelo HUD em cada execução. A abertura, o menu, o carregamento e o primeiro diálogo mantiveram a apresentação inteira. O teste cobre a primeira fase e um caminho de entrada. O experimento de camadas roda no Linux e ainda precisa ser integrado ao renderer 3DS, compilado e medido no Old 3DS. Nesta sessão, a consulta ao Docker retornou `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock`.
++
++## Integração do modo Automático no renderer 3DS
++
++```sh
++bash tools/test_nanojava.sh --test-layers
++```
++
++O teste no Linux executou os mesmos hooks e o mesmo empacotamento da textura usados no renderer do 3DS. O último teste verificou os pixels após a conversão para RGB565 em 319 quadros, com 236 quadros inteiros antes de entrar na fase, 36 quadros com o HUD separado e 47 quadros inteiros a partir do primeiro diálogo. As três linhas restauradas tiveram 190 pixels por quadro diferentes da composição original. O teste de empacotamento em C também passou com AddressSanitizer e UndefinedBehaviorSanitizer.
++
++O espaço adicional dos dois buffers de pixels é de 41.280 bytes. A textura existente de 256×512 armazena o HUD na área livre após a linha 319. Confirmei que o `game.jar` do SD corresponde à edição Nokia 1.0.2 testada.
++
++O build do runtime falhou nesta sessão antes de iniciar o compilador. O Docker negou acesso a `/var/run/docker.sock` e o `sudo` foi bloqueado por `no new privileges`. O cartão apareceu montado somente para leitura nesta sessão. Os binários existentes são de uma revisão anterior. Após compilar e copiar o debug no terminal do Ubuntu, abra o jogo com Automático e confira menu inteiro, as duas barras na tela inferior durante a fase, diálogo inteiro, pausa e retorno, X para `5`, Y para `*` e áudio ativo. O custo no Old 3DS e o comportamento no New 3DS precisam de teste físico.
++
++O build ARM dos dois perfis passou no terminal do usuário. Nesta sessão, confirmei o formato 3DSX do debug e a igualdade byte a byte entre o debug gerado e a cópia em `/3ds/DiamondRush3DS-runtime/DiamondRush3DS-runtime.3dsx` no cartão. Teste físico pendente.
++
++| Perfil | SHA-256 |
++| --- | --- |
++| Release | `0e8e853b8c2bdd5446012907b575c2f987c2ab217f1c36d3294f5446a7e56d96` |
++| Debug | `16b87dcba38fc5d5fd5b8d3ee84cee86e6216d202cc944e1089e72a1eb8910a0` |
++
++## Transição para o diálogo no modo Automático
++
++O usuário relatou que a apresentação quebra ao entrar no diálogo. Reproduzi no Linux a troca de 240×240 durante a fase para o quadro vertical de 240×320 reduzido, porque o diálogo suprime as chamadas do HUD. O rastro confirmou que o diálogo desenha sobre a fase e que o rodapé tem um comando separado, nas linhas 303–314 do primeiro diálogo.
++
++O renderer mantém a área da fase durante os diálogos reconhecidos e reapresenta o comando do rodapé na tela inferior. O primeiro teste confirmou a abertura do diálogo. Ao pressionar a tecla de continuar, um segundo teste ainda encontrou seis quadros que voltavam ao quadro vertical. Nesse intervalo o JAR redesenha o cenário e conserva o comando no buffer anterior. A correção reaproveita o comando enquanto ele corresponde aos pixels do quadro apresentado.
++
++O teste final `bash tools/test_nanojava.sh --test-layers` verificou 339 quadros. Foram 236 quadros inteiros antes da fase, 60 de fase (24 após fechar o diálogo) e 43 de diálogo e fechamento, sem voltar ao quadro vertical durante a transição. O teste também confirmou a posição dos pixels nas regiões da textura usadas pelo 3DS. O Docker continuou negando acesso nesta sessão e o SD estava desconectado. O novo código está pendente de build ARM e teste no Old 3DS.
+diff --git a/docs/VIMAP.md b/docs/VIMAP.md
+new file mode 100644
+index 0000000..e2021b0
+--- /dev/null
++++ b/docs/VIMAP.md
+@@ -0,0 +1,19 @@
++# Teste separado de ViMAP 2.0.0
++
++O teste usou o JAR local com sufixo `(a)`. Ele contém duas imagens de 320×240 e declara MIDP 2.0 e CLDC 1.0. O hash é verificado pelo script de teste. O JAR fica no computador do usuário e fora do patch. O usuário confirmou que o jogo exibido era diferente do Diamond Rush que procura. O alvo do projeto é a edição Gameloft documentada em [RESEARCH.md](RESEARCH.md).
++
++## Teste de referência no Ubuntu
++
++Execute no terminal normal do Ubuntu, em uma sessão gráfica.
++
++```sh
++bash tools/run_vimap_desktop.sh
++```
++
++O script baixa e verifica o SHA-256 da distribuição oficial FreeJ2ME-Plus 1.52 e abre o JAR fornecido. O diretório de execução fica em `private/`, ignorado pelo Git. [Release oficial](https://github.com/TASEmulators/freej2me-plus/releases/tag/1.52)
++
++Experimente a resolução 320×240 no menu do emulador e registre se o jogo chega ao menu, se aceita as setas e a tecla de ação, se exige interação por toque e se abre a primeira fase. O código do frontend 1.52 lê a largura e a altura de posições diferentes em dois trechos do parser de argumentos, por isso o script deixa a resolução para o menu. [Código do frontend](https://github.com/TASEmulators/freej2me-plus/blob/1.52/src/org/recompile/freej2me/FreeJ2ME.java)
++
++## Resultado
++
++O terminal do agente falhou na resolução de `github.com`. O usuário executou o script no Ubuntu e relatou que abriu outro jogo. O resultado serve para descartar os arquivos ViMAP como candidatos ao jogo da Gameloft. Compatibilidade, controles e desempenho do jogo da Gameloft seguem pendentes. O único .3dsx validado no Old 3DS continua sendo o diagnóstico debug.
+diff --git a/source/main.c b/source/main.c
+index 2ffb508..23deef7 100644
+--- a/source/main.c
++++ b/source/main.c
+@@ -1,15 +1,49 @@
+ #include <3ds.h>
+ #include <citro2d.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "portrait.h"
+ 
+-#define TOP_W 400
+-#define TOP_H 240
+ #define GRID_W 20
+ #define GRID_H 15
+ #define TILE 16
++#define DIAGNOSTIC_OBJECTS (GRID_W * GRID_H + 1)
+ 
+ static unsigned char board[GRID_H][GRID_W];
+ 
++static bool init_portrait_test(C3D_Tex *texture)
++{
++    if (!C3D_TexInit(texture, PORTRAIT_TEXTURE_WIDTH, PORTRAIT_TEXTURE_HEIGHT, GPU_RGB565)) {
++        return false;
++    }
++    uint16_t *pixels = malloc(PORTRAIT_WIDTH * PORTRAIT_HEIGHT * sizeof(*pixels));
++    if (!pixels) {
++        C3D_TexDelete(texture);
++        return false;
++    }
++
++    for (unsigned y = 0; y < PORTRAIT_HEIGHT; ++y) {
++        for (unsigned x = 0; x < PORTRAIT_WIDTH; ++x) {
++            uint16_t color = y < PORTRAIT_HEIGHT / 2
++                ? (x < PORTRAIT_WIDTH / 2 ? 0xf800 : 0x07e0)
++                : (x < PORTRAIT_WIDTH / 2 ? 0x001f : 0xffe0);
++            if (x < 4 || y < 4 || x >= PORTRAIT_WIDTH - 4 || y >= PORTRAIT_HEIGHT - 4) {
++                color = 0xffff;
++            }
++            pixels[y * PORTRAIT_WIDTH + x] = color;
++        }
++    }
++
++    memset(texture->data, 0, texture->size);
++    portrait_pack_rgb565(texture->data, pixels);
++    free(pixels);
++    C3D_TexFlush(texture);
++    C3D_TexSetFilter(texture, GPU_NEAREST, GPU_NEAREST);
++    return true;
++}
++
+ static void init_board(void) {
+     for (int y=0;y<GRID_H;y++) {
+         for (int x=0;x<GRID_W;x++) {
+@@ -20,34 +54,55 @@ static void init_board(void) {
+     board[10][9]=0;
+ }
+ 
+-int main(int argc, char **argv) {
+-    (void)argc; (void)argv;
++static int show_init_error(const char *message) {
++    printf("%s\nSTART: exit\n", message);
++    while (aptMainLoop()) {
++        hidScanInput();
++        if (hidKeysDown() & KEY_START) break;
++        gspWaitForVBlank();
++    }
++    gfxExit();
++    return 1;
++}
++
++int main(void) {
+     gfxInitDefault();
+     consoleInit(GFX_BOTTOM, NULL);
+     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+-        printf("Citro3D init failed\n");
+-        gfxExit();
+-        return 1;
++        return show_init_error("Citro3D init failed");
+     }
+-    if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS)) {
+-        printf("Citro2D init failed\n");
+-        C3D_Fini(); gfxExit();
+-        return 1;
++    if (!C2D_Init(DIAGNOSTIC_OBJECTS)) {
++        C3D_Fini();
++        return show_init_error("Citro2D init failed");
+     }
+     C2D_Prepare();
+     C3D_RenderTarget *top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+     if (!top) {
+-        printf("Screen target failed\n");
+-        C2D_Fini(); C3D_Fini(); gfxExit();
+-        return 1;
++        C2D_Fini();
++        C3D_Fini();
++        return show_init_error("Screen target failed");
+     }
+     init_board();
+     int player_x=2, player_y=2;
+-    unsigned int frames=0;
++#ifdef DRUSH_DEBUG
++    unsigned int frames = 0;
++#endif
+     printf("DiamondRush3DS - diagnostic POC\n");
+     printf("Not the commercial game.\n");
+     printf("D-pad: move, START: exit\n");
+-    printf("Build for Old 3DS baseline\n");
++    printf("ARMv6K baseline\n");
++    printf("SELECT: portrait test\n");
++    C3D_Tex portrait_texture;
++    bool portrait_loaded = false;
++    bool show_portrait = false;
++    const Tex3DS_SubTexture portrait_region = {
++        .width = PORTRAIT_WIDTH,
++        .height = PORTRAIT_HEIGHT,
++        .left = 0.0f,
++        .top = 1.0f,
++        .right = (float)PORTRAIT_WIDTH / PORTRAIT_TEXTURE_WIDTH,
++        .bottom = 1.0f - (float)PORTRAIT_HEIGHT / PORTRAIT_TEXTURE_HEIGHT,
++    };
+     const u32 bg=C2D_Color32(22,28,42,255);
+     const u32 wall=C2D_Color32(78,125,116,255);
+     const u32 floor=C2D_Color32(34,46,65,255);
+@@ -56,31 +111,55 @@ int main(int argc, char **argv) {
+         hidScanInput();
+         const u32 pressed=hidKeysDown();
+         if (pressed & KEY_START) break;
+-        int nx=player_x, ny=player_y;
+-        if (pressed & KEY_DUP) --ny;
+-        else if (pressed & KEY_DDOWN) ++ny;
+-        else if (pressed & KEY_DLEFT) --nx;
+-        else if (pressed & KEY_DRIGHT) ++nx;
+-        if (nx >= 0 && nx < GRID_W && ny >=0 && ny < GRID_H && !board[ny][nx]) {
+-            player_x=nx; player_y=ny;
++        if (pressed & KEY_SELECT) {
++            if (!portrait_loaded) {
++                portrait_loaded = init_portrait_test(&portrait_texture);
++            }
++            if (portrait_loaded) {
++                show_portrait = !show_portrait;
++            } else {
++                printf("\x1b[9;1HPortrait texture allocation failed");
++            }
++        }
++        if (!show_portrait) {
++            int nx=player_x, ny=player_y;
++            if (pressed & KEY_DUP) --ny;
++            else if (pressed & KEY_DDOWN) ++ny;
++            else if (pressed & KEY_DLEFT) --nx;
++            else if (pressed & KEY_DRIGHT) ++nx;
++            if (nx >= 0 && nx < GRID_W && ny >=0 && ny < GRID_H && !board[ny][nx]) {
++                player_x=nx; player_y=ny;
++            }
+         }
+-        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
++        if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW)) continue;
+         C2D_TargetClear(top, bg);
+         C2D_SceneBegin(top);
+-        for (int y=0;y<GRID_H;y++) {
+-            for (int x=0;x<GRID_W;x++) {
+-                C2D_DrawRectSolid(40+x*TILE, y*TILE, 0, TILE-1, TILE-1, board[y][x]?wall:floor);
++        if (show_portrait) {
++            C2D_Image image = { &portrait_texture, &portrait_region };
++            C2D_DrawImageAt(image, (400 - PORTRAIT_OUTPUT_WIDTH) / 2, 0, 0, NULL,
++                            (float)PORTRAIT_OUTPUT_WIDTH / PORTRAIT_WIDTH,
++                            (float)PORTRAIT_OUTPUT_HEIGHT / PORTRAIT_HEIGHT);
++        } else {
++            for (int y=0;y<GRID_H;y++) {
++                for (int x=0;x<GRID_W;x++) {
++                    C2D_DrawRectSolid(40+x*TILE, y*TILE, 0, TILE-1, TILE-1, board[y][x]?wall:floor);
++                }
+             }
++            C2D_DrawRectSolid(40+player_x*TILE+2,player_y*TILE+2,0, TILE-4,TILE-4,character);
+         }
+-        C2D_DrawRectSolid(40+player_x*TILE+2,player_y*TILE+2,0, TILE-4,TILE-4,character);
+         C3D_FrameEnd(0);
++#ifdef DRUSH_DEBUG
+         ++frames;
+         if ((frames % 120)==0) {
+             printf("\x1b[5;1HFrames: %u  Pos: %d,%d   ",frames,player_x,player_y);
+-            printf("\x1b[7;1HGPU time: %.2f ms   ", C3D_GetDrawingTime());
++            printf("\x1b[7;1HPrevious GPU: %.2f ms   ", C3D_GetDrawingTime());
+             printf("\x1b[8;1HCPU submit: %.2f ms   ", C3D_GetProcessingTime());
+         }
++#endif
+     }
++    // A blocking frame begin waits for the GPU queue before freeing its inputs.
++    if (C3D_FrameBegin(0)) C3D_FrameEnd(0);
++    if (portrait_loaded) C3D_TexDelete(&portrait_texture);
+     C2D_Fini();
+     C3D_Fini();
+     gfxExit();
+diff --git a/source/portrait.c b/source/portrait.c
+new file mode 100644
+index 0000000..b9cf934
+--- /dev/null
++++ b/source/portrait.c
+@@ -0,0 +1,54 @@
++#include "portrait.h"
++#include <stddef.h>
++
++static bool pack(uint16_t *texture, const uint16_t *pixels, unsigned atlas_y,
++                 unsigned start, unsigned end, bool from_ds, bool track_hud,
++                 const uint16_t *stage_tail)
++{
++    // PICA200 tiles are row-major, with Morton order within each tile.
++    static const unsigned x_bits[8] = {0, 1, 4, 5, 16, 17, 20, 21};
++    static const unsigned y_bits[8] = {0, 2, 8, 10, 32, 34, 40, 42};
++    bool changed = false;
++    for (unsigned y = start; y < end; y += 8) {
++        for (unsigned x = 0; x < PORTRAIT_WIDTH; x += 8) {
++            uint16_t *tile = texture + (atlas_y + y) * PORTRAIT_TEXTURE_WIDTH + x * 8;
++            for (unsigned dy = 0; dy < 8 && y + dy < end; ++dy) {
++                const unsigned line = y + dy;
++                const uint16_t *row = stage_tail && line >= PORTRAIT_HUD_LOWER_Y
++                    ? stage_tail + (line - PORTRAIT_HUD_LOWER_Y) * PORTRAIT_WIDTH + x
++                    : pixels + line * PORTRAIT_WIDTH + x;
++                for (unsigned dx = 0; dx < 8; ++dx) {
++                    const uint16_t color = row[dx];
++                    const unsigned green = (color >> 5) & 31;
++                    const uint16_t packed = from_ds
++                        ? (uint16_t)(((color & 31) << 11) | (green << 6)
++                                     | ((green >> 4) << 5) | ((color >> 10) & 31))
++                        : color;
++                    uint16_t *dst = &tile[y_bits[dy] + x_bits[dx]];
++                    if (track_hud && !changed && *dst != packed) changed = true;
++                    *dst = packed;
++                }
++            }
++        }
++    }
++    return changed;
++}
++
++void portrait_pack_rgb565(uint16_t *texture, const uint16_t *pixels)
++{
++    pack(texture, pixels, 0, 0, PORTRAIT_HEIGHT, false, false, NULL);
++}
++
++void portrait_pack_ds_rgb555(uint16_t *texture, const uint16_t *pixels)
++{
++    pack(texture, pixels, 0, 0, PORTRAIT_HEIGHT, true, false, NULL);
++}
++
++bool portrait_pack_layers(uint16_t *texture, const uint16_t *pixels,
++                          const uint16_t *hud, const uint16_t *stage_tail)
++{
++    pack(texture, pixels, 0, PORTRAIT_HUD_HEIGHT, PORTRAIT_STAGE_END,
++         true, false, stage_tail);
++    return pack(texture, hud, PORTRAIT_HUD_ATLAS_Y, 0, PORTRAIT_HUD_LAYER_HEIGHT,
++                true, true, NULL);
++}
+diff --git a/source/portrait.h b/source/portrait.h
+new file mode 100644
+index 0000000..7826eec
+--- /dev/null
++++ b/source/portrait.h
+@@ -0,0 +1,31 @@
++#ifndef DRUSH_PORTRAIT_H
++#define DRUSH_PORTRAIT_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++enum {
++    PORTRAIT_WIDTH = 240,
++    PORTRAIT_HEIGHT = 320,
++    PORTRAIT_TEXTURE_WIDTH = 256,
++    PORTRAIT_TEXTURE_HEIGHT = 512,
++    PORTRAIT_OUTPUT_WIDTH = 180,
++    PORTRAIT_OUTPUT_HEIGHT = 240,
++    PORTRAIT_HUD_HEIGHT = 40,
++    PORTRAIT_STAGE_HEIGHT = PORTRAIT_HEIGHT - 2 * PORTRAIT_HUD_HEIGHT,
++    PORTRAIT_STAGE_END = PORTRAIT_HUD_HEIGHT + PORTRAIT_STAGE_HEIGHT,
++    PORTRAIT_HUD_LOWER_Y = PORTRAIT_STAGE_END - 3,
++    PORTRAIT_HUD_LAYER_HEIGHT = PORTRAIT_HUD_HEIGHT + PORTRAIT_HEIGHT - PORTRAIT_HUD_LOWER_Y,
++    PORTRAIT_HUD_ATLAS_Y = PORTRAIT_HEIGHT,
++};
++
++// Convert top-down, contiguous RGB565 pixels to an 8x8 tiled PICA200 texture.
++// The caller supplies a full texture allocation distinct from the input.
++void portrait_pack_rgb565(uint16_t *texture, const uint16_t *pixels);
++// Nano Java stores red in bits 0–4, green in 5–9 and blue in 10–14.
++void portrait_pack_ds_rgb555(uint16_t *texture, const uint16_t *pixels);
++// Returns whether the HUD atlas changed. The texture must be initialized.
++bool portrait_pack_layers(uint16_t *texture, const uint16_t *pixels,
++                          const uint16_t *hud, const uint16_t *stage_tail);
++
++#endif
+diff --git a/source/runtime/audio_3ds.c b/source/runtime/audio_3ds.c
+new file mode 100644
+index 0000000..82922fe
+--- /dev/null
++++ b/source/runtime/audio_3ds.c
+@@ -0,0 +1,97 @@
++#include <3ds.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "audio_3ds.h"
++#include "audio_mixer.h"
++#include "pal/pal.h"
++
++enum { CHANNEL = 0, BUFFER_FRAMES = 512, BUFFER_COUNT = 3 };
++static ndspWaveBuf buffers[BUFFER_COUNT];
++static int16_t *samples;
++static unsigned next_buffer;
++static unsigned gain_percent = 200;
++
++bool runtime_audio_init(void)
++{
++    Result result = ndspInit();
++    if (R_FAILED(result)) {
++        printf("DSP init failed: 0x%08lX\n", (unsigned long)(u32)result);
++        return false;
++    }
++    samples = linearAlloc(BUFFER_COUNT * BUFFER_FRAMES * 2 * sizeof(*samples));
++    if (!samples) {
++        ndspExit();
++        return false;
++    }
++    next_buffer = 0;
++    memset(buffers, 0, sizeof buffers);
++    for (unsigned i = 0; i < BUFFER_COUNT; ++i) {
++        buffers[i].data_pcm16 = samples + i * BUFFER_FRAMES * 2;
++        buffers[i].nsamples = BUFFER_FRAMES;
++    }
++    float mix[12] = {0.85f, 0.85f};
++    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
++    ndspChnReset(CHANNEL);
++    ndspChnSetInterp(CHANNEL, NDSP_INTERP_LINEAR);
++    ndspChnSetRate(CHANNEL, RUNTIME_AUDIO_RATE);
++    ndspChnSetFormat(CHANNEL, NDSP_FORMAT_STEREO_PCM16);
++    ndspChnSetMix(CHANNEL, mix);
++    audio_mixer_init();
++    audio_mixer_set_gain(gain_percent);
++    return true;
++}
++
++void runtime_audio_pump(void)
++{
++    if (!samples) return;
++    for (unsigned i = 0; i < BUFFER_COUNT; ++i) {
++        ndspWaveBuf *buffer = &buffers[next_buffer];
++        const int status = buffer->status;
++        if (status != NDSP_WBUF_FREE && status != NDSP_WBUF_DONE) break;
++        audio_mixer_render(buffer->data_pcm16, BUFFER_FRAMES);
++        DSP_FlushDataCache(buffer->data_pcm16, BUFFER_FRAMES * 2 * sizeof(*samples));
++        ndspChnWaveBufAdd(CHANNEL, buffer);
++        next_buffer = (next_buffer + 1) % BUFFER_COUNT;
++    }
++}
++
++void runtime_audio_exit(void)
++{
++    if (!samples) return;
++    ndspChnWaveBufClear(CHANNEL);
++    ndspExit();
++    linearFree(samples);
++    samples = NULL;
++}
++
++bool pal_audio_available(void) { return samples != NULL; }
++
++unsigned runtime_audio_gain(void) { return gain_percent; }
++
++void runtime_audio_cycle_gain(void)
++{
++    if (!samples) return;
++    gain_percent = gain_percent == 200 ? 100 : gain_percent + 50;
++    audio_mixer_set_gain(gain_percent);
++}
++
++void pal_audio_song(int slot, const NjaEvent *ev, uint32_t n, uint32_t start, int volume)
++{
++    if (samples) synth_song(slot, ev, n, start, volume);
++}
++
++void pal_audio_pcm(int slot, const int16_t *pcm, uint32_t n, uint32_t rate, uint32_t start, int volume)
++{
++    if (samples) synth_pcm(slot, pcm, n, rate, start, volume);
++}
++
++void pal_audio_stop(int slot)
++{
++    if (samples) synth_stop(slot);
++}
++
++void pal_audio_volume(int slot, int volume)
++{
++    if (samples) synth_volume(slot, volume);
++}
+diff --git a/source/runtime/audio_3ds.h b/source/runtime/audio_3ds.h
+new file mode 100644
+index 0000000..c69f3df
+--- /dev/null
++++ b/source/runtime/audio_3ds.h
+@@ -0,0 +1,12 @@
++#ifndef DRUSH_AUDIO_3DS_H
++#define DRUSH_AUDIO_3DS_H
++
++#include <stdbool.h>
++
++bool runtime_audio_init(void);
++void runtime_audio_pump(void);
++void runtime_audio_exit(void);
++unsigned runtime_audio_gain(void);
++void runtime_audio_cycle_gain(void);
++
++#endif
+diff --git a/source/runtime/audio_mixer.c b/source/runtime/audio_mixer.c
+new file mode 100644
+index 0000000..3caf3bf
+--- /dev/null
++++ b/source/runtime/audio_mixer.c
+@@ -0,0 +1,141 @@
++#include "audio_mixer.h"
++#include "audio/synth.h"
++
++#include <string.h>
++
++// SynthHw software channel model adapted from Nano Java's CC0 host backend.
++enum { OFF, WAVE, NOISE, PCM };
++enum { TICK_FRAMES = 128 };
++
++typedef struct {
++    unsigned kind;
++    const int8_t *wave;
++    const int16_t *pcm;
++    uint32_t len;
++    uint64_t phase;
++    uint32_t step;
++    unsigned left, right;
++    uint16_t lfsr;
++    int noise;
++} Voice;
++
++static Voice voices[SYNTH_CHANNELS];
++static unsigned until_tick, tick_remainder;
++static int32_t output_gain;
++
++static void set_rate(int ch, uint32_t rate)
++{
++    voices[ch].step = (uint32_t)(((uint64_t)rate << 16) / RUNTIME_AUDIO_RATE);
++}
++
++static void set_volume(int ch, int volume, int pan)
++{
++    voices[ch].left = volume * (127 - pan);
++    voices[ch].right = volume * pan;
++}
++
++static void start_wave(int ch, const int8_t *data, int len, uint32_t rate, int volume, int pan)
++{
++    voices[ch] = (Voice){.kind = WAVE, .wave = data, .len = (uint32_t)len};
++    set_rate(ch, rate);
++    set_volume(ch, volume, pan);
++}
++
++static void start_noise(int ch, uint32_t rate, int volume, int pan)
++{
++    voices[ch] = (Voice){.kind = NOISE, .lfsr = 0x7fff};
++    set_rate(ch, rate);
++    set_volume(ch, volume, pan);
++}
++
++static void start_pcm(int ch, const int16_t *data, uint32_t len, uint32_t rate, int volume, int pan)
++{
++    voices[ch] = (Voice){.kind = PCM, .pcm = data, .len = len};
++    set_rate(ch, rate);
++    set_volume(ch, volume, pan);
++}
++
++static void stop_voice(int ch) { voices[ch].kind = OFF; }
++static bool voice_active(int ch) { return voices[ch].kind != OFF; }
++
++void audio_mixer_init(void)
++{
++    static const SynthHw hw = {
++        start_wave, start_noise, start_pcm, set_volume, set_rate, stop_voice, voice_active,
++    };
++    memset(voices, 0, sizeof voices);
++    until_tick = TICK_FRAMES;
++    tick_remainder = 0;
++    audio_mixer_set_gain(200);
++    synth_init(&hw);
++}
++
++void audio_mixer_set_gain(unsigned percent)
++{
++    if (percent > 200) percent = 200;
++    output_gain = (int32_t)(percent * 256 / 100);
++}
++
++static int sample_voice(Voice *voice)
++{
++    const uint32_t position = (uint32_t)(voice->phase >> 16);
++    voice->phase += voice->step;
++    switch (voice->kind) {
++    case WAVE:
++        if (voice->len == SYNTH_WAVE_LEN) {
++            return voice->wave[position & (SYNTH_WAVE_LEN - 1)] * 256;
++        }
++        return voice->len ? voice->wave[position % voice->len] * 256 : 0;
++    case PCM:
++        if (position < voice->len) return voice->pcm[position];
++        voice->kind = OFF;
++        return 0;
++    case NOISE: {
++        const unsigned steps = (unsigned)(voice->phase >> 16) - position;
++        voice->phase &= 0xffff;
++        for (unsigned i = 0; i < steps; ++i) {
++            const int bit = voice->lfsr & 1;
++            voice->lfsr >>= 1;
++            if (bit) voice->lfsr ^= 0x6000;
++            voice->noise = bit ? -32767 : 32767;
++        }
++        return voice->noise;
++    }
++    default:
++        return 0;
++    }
++}
++
++static int16_t pcm_sample(int32_t sum)
++{
++    // Shift down before the gain multiply to keep full polyphony in range.
++    const int32_t amplified = (sum / 256) * output_gain / 8192;
++    int32_t peak = amplified < 0 ? -amplified : amplified;
++    if (peak > 24576) peak = 24576 + (peak - 24576) / 4;
++    if (peak > 32767) peak = 32767;
++    return (int16_t)(amplified < 0 ? -peak : peak);
++}
++
++void audio_mixer_render(int16_t *stereo, size_t frames)
++{
++    for (size_t f = 0; f < frames; ++f) {
++        if (!until_tick) {
++            tick_remainder += TICK_FRAMES * 1000;
++            synth_tick(tick_remainder / RUNTIME_AUDIO_RATE);
++            tick_remainder %= RUNTIME_AUDIO_RATE;
++            until_tick = TICK_FRAMES;
++        }
++        --until_tick;
++        int32_t left = 0, right = 0;
++        for (unsigned i = 0; i < SYNTH_CHANNELS; ++i) {
++            Voice *voice = &voices[i];
++            if (!voice->kind) continue;
++            const int32_t sample = sample_voice(voice);
++            // Scale each contribution before summation to stay within int32_t.
++            left += sample * (int)voice->left / 8;
++            right += sample * (int)voice->right / 8;
++        }
++        stereo[2 * f] = pcm_sample(left);
++        stereo[2 * f + 1] = pcm_sample(right);
++    }
++}
+diff --git a/source/runtime/audio_mixer.h b/source/runtime/audio_mixer.h
+new file mode 100644
+index 0000000..8d795cd
+--- /dev/null
++++ b/source/runtime/audio_mixer.h
+@@ -0,0 +1,13 @@
++#ifndef DRUSH_AUDIO_MIXER_H
++#define DRUSH_AUDIO_MIXER_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#define RUNTIME_AUDIO_RATE 32768
++
++void audio_mixer_init(void);
++void audio_mixer_set_gain(unsigned percent);
++void audio_mixer_render(int16_t *stereo, size_t frames);
++
++#endif
+diff --git a/source/runtime/hud_layers.c b/source/runtime/hud_layers.c
+new file mode 100644
+index 0000000..418237b
+--- /dev/null
++++ b/source/runtime/hud_layers.c
+@@ -0,0 +1,232 @@
++#include "hud_layers.h"
++
++#include <stdio.h>
++#include <string.h>
++
++#include "midp/gfx.h"
++#include "vm/vm.h"
++
++enum {
++    WIDTH = PORTRAIT_WIDTH, HEIGHT = PORTRAIT_HEIGHT,
++    TOP_H = PORTRAIT_HUD_HEIGHT, LOWER_Y = PORTRAIT_HUD_LOWER_Y,
++    STAGE_END = PORTRAIT_STAGE_END, OFFSET = LOWER_Y - TOP_H,
++};
++
++static uint16_t hud_pixels[WIDTH * PORTRAIT_HUD_LAYER_HEIGHT];
++static uint16_t stage_tail[WIDTH * (STAGE_END - LOWER_Y)];
++static Surface hud = {hud_pixels, NULL, WIDTH, PORTRAIT_HUD_LAYER_HEIGHT};
++enum DrawLayer { DRAW_OTHER, DRAW_STAGE, DRAW_HUD, DRAW_DIALOGUE_PROMPT };
++static enum DrawLayer buffer_layer;
++static bool enabled, drawn, invalid;
++static const uint16_t *source_target, *present_target;
++static const uint16_t *world_source, *world_present;
++static NativeFn original_region, original_fill;
++static const Thread *current_thread;
++
++void hud_layers_configure(const char *game_path)
++{
++    enabled = drawn = invalid = false;
++    buffer_layer = DRAW_OTHER;
++    source_target = present_target = NULL;
++    world_source = world_present = NULL;
++    FILE *file = fopen(game_path, "rb");
++    if (!file) return;
++    // Compatibility fingerprint of the local 1.0.2 JAR.
++    uint64_t hash = UINT64_C(0xcbf29ce484222325);
++    unsigned char buffer[4096];
++    size_t count, bytes = 0;
++    while ((count = fread(buffer, 1, sizeof buffer, file)) != 0) {
++        bytes += count;
++        if (bytes > 339320) break;
++        for (size_t i = 0; i < count; ++i)
++            hash = (hash ^ buffer[i]) * UINT64_C(0x100000001b3);
++    }
++    enabled = !ferror(file) && bytes == 339320 && hash == UINT64_C(0xf2ea2dc466454cca);
++    fclose(file);
++}
++
++static int call_graphics(NativeFn original, Thread *thread, Slot *args, Slot *ret)
++{
++    current_thread = thread;
++    int result = original(thread, args, ret);
++    current_thread = NULL;
++    return result;
++}
++
++static int call_region(Thread *thread, Slot *args, Slot *ret)
++{
++    return call_graphics(original_region, thread, args, ret);
++}
++
++static int call_fill(Thread *thread, Slot *args, Slot *ret)
++{
++    return call_graphics(original_fill, thread, args, ret);
++}
++
++void __real_native_register(const NativeEntry *table);
++void __wrap_native_register(const NativeEntry *table)
++{
++    static const NativeEntry hooks[] = {
++        {"javax/microedition/lcdui/Graphics", "drawRegion0", NULL, call_region},
++        {"javax/microedition/lcdui/Graphics", "fillRect", NULL, call_fill},
++        {0},
++    };
++    if (enabled) {
++        NativeFn region = NULL, fill = NULL;
++        for (const NativeEntry *entry = table; entry->cls; ++entry) {
++            if (strcmp(entry->cls, hooks[0].cls) != 0) continue;
++            if (strcmp(entry->name, hooks[0].name) == 0) region = entry->fn;
++            if (strcmp(entry->name, hooks[1].name) == 0) fill = entry->fn;
++        }
++        if (region && fill) {
++            original_region = region;
++            original_fill = fill;
++            __real_native_register(hooks);
++        }
++    }
++    __real_native_register(table);
++}
++
++static enum DrawLayer draw_layer(bool in_stage_clip, bool in_prompt_area)
++{
++    for (int i = current_thread->depth - 1; i > 0; --i) {
++        const Frame *call = &current_thread->frames[i];
++        const Method *method = call->m;
++        if (!in_stage_clip && !in_prompt_area && strcmp(method->name, "af")) continue;
++        const Frame *owner = &current_thread->frames[i - 1];
++        if (strcmp(owner->m->name, "V") || strcmp(owner->m->cls->name, "i") ||
++            strcmp(owner->m->desc, "()V")) continue;
++        const uintptr_t offset = (uintptr_t)owner->pc - (uintptr_t)owner->m->code;
++        if (offset == 1910 && owner->m->cls == method->cls &&
++            !strcmp(method->name, "af") && !strcmp(method->desc, "()V"))
++            return DRAW_HUD;
++        if (in_prompt_area && offset == 1971)
++            return DRAW_DIALOGUE_PROMPT;
++        if (in_stage_clip)
++            return DRAW_STAGE;
++    }
++    return DRAW_OTHER;
++}
++
++static int max(int x, int y) { return x > y ? x : y; }
++static int min(int x, int y) { return x < y ? x : y; }
++
++// Classify calls by their VM origin. Bounds guard the saved strip if the
++// game ever draws outside the profiled HUD area.
++static bool capture_hud(const Surface *dst, const Clip *clip, int y, int h)
++{
++    if (!current_thread || dst->w != WIDTH || dst->h != HEIGHT) return false;
++    const int y1 = max(y, clip->y1), y2 = min(y + h, clip->y2);
++    if (y1 >= y2) return false;
++    const bool in_stage_clip = clip->x1 == 0 && clip->y1 == TOP_H &&
++                               clip->x2 == WIDTH && clip->y2 == STAGE_END;
++    const enum DrawLayer layer = draw_layer(in_stage_clip, y1 >= STAGE_END);
++    if (layer == DRAW_STAGE) world_source = dst->px;
++    if (layer == DRAW_OTHER || layer == DRAW_STAGE) {
++        if (drawn && (dst->px == source_target || dst->px == present_target) &&
++            (buffer_layer == DRAW_HUD || y1 < TOP_H || y2 > STAGE_END))
++            invalid = true;
++        return false;
++    }
++    if (y1 < LOWER_Y && y2 > TOP_H) {
++        invalid = true;
++        return false;
++    }
++    if (source_target != dst->px || buffer_layer != layer) {
++        if (drawn) {
++            invalid = true;
++            return false;
++        }
++        memset(hud_pixels, 0, sizeof hud_pixels);
++        source_target = dst->px;
++        buffer_layer = layer;
++    }
++    if (!drawn) {
++        if (layer == DRAW_HUD)
++            memcpy(stage_tail, dst->px + LOWER_Y * WIDTH, sizeof stage_tail);
++        drawn = true;
++    }
++    return true;
++}
++
++static Clip hud_clip(const Clip *clip, int top, int bottom, int offset)
++{
++    return (Clip){clip->x1, max(clip->y1, top) - offset,
++                  clip->x2, min(clip->y2, bottom) - offset};
++}
++
++void __real_gfx_fill_rect(Surface *, const Clip *, int, int, int, int, uint16_t);
++void __wrap_gfx_fill_rect(Surface *dst, const Clip *clip, int x, int y, int w, int h,
++                          uint16_t color)
++{
++    if (capture_hud(dst, clip, y, h)) {
++        const Clip top = hud_clip(clip, 0, TOP_H, 0);
++        const Clip lower = hud_clip(clip, LOWER_Y, HEIGHT, OFFSET);
++        __real_gfx_fill_rect(&hud, &top, x, y, w, h, color);
++        __real_gfx_fill_rect(&hud, &lower, x, y - OFFSET, w, h, color);
++    }
++    __real_gfx_fill_rect(dst, clip, x, y, w, h, color);
++}
++
++void __real_gfx_blit(Surface *, const Clip *, const Surface *, int, int, int, int, int, int, int);
++void __wrap_gfx_blit(Surface *dst, const Clip *clip, const Surface *src, int sx, int sy,
++                     int w, int h, int transform, int x, int y)
++{
++    const bool composite = current_thread &&
++        dst->w == WIDTH && dst->h == HEIGHT && sx == 0 && sy == 0 &&
++        w == WIDTH && h == HEIGHT && x == 0 && y == 0 && transform == TRANS_NONE &&
++        clip->x1 == 0 && clip->y1 == 0 && clip->x2 == WIDTH && clip->y2 == HEIGHT;
++    if (composite && src->px == world_source)
++        world_present = dst->px;
++    if (composite && drawn && src->px == source_target && !present_target) {
++        present_target = dst->px;
++    } else if (capture_hud(dst, clip, y, transform >= 4 ? w : h)) {
++        const Clip top = hud_clip(clip, 0, TOP_H, 0);
++        const Clip lower = hud_clip(clip, LOWER_Y, HEIGHT, OFFSET);
++        __real_gfx_blit(&hud, &top, src, sx, sy, w, h, transform, x, y);
++        __real_gfx_blit(&hud, &lower, src, sx, sy, w, h, transform, x, y - OFFSET);
++    }
++    __real_gfx_blit(dst, clip, src, sx, sy, w, h, transform, x, y);
++}
++
++static bool agrees_with_frame(const uint16_t *pixels, const uint16_t *hud_layer)
++{
++    // Check the opaque regions outside the three overlap rows. This also
++    // prevents showing stale counters after a transition or missing draw call.
++    for (int y = 0; y < HEIGHT; ++y) {
++        if (y >= TOP_H && y < STAGE_END) continue;
++        const uint16_t *original = pixels + y * WIDTH;
++        const uint16_t *bar = hud_layer ? hud_layer + (y < TOP_H ? y : y - OFFSET) * WIDTH : NULL;
++        for (int x = 0; x < WIDTH; ++x)
++            if ((original[x] ^ (bar ? bar[x] : 0)) & 0x7fff) return false;
++    }
++    return true;
++}
++
++HudLayers hud_layers_present(const uint16_t *pixels, int width, int height)
++{
++    HudLayers layers = {0};
++    if (pixels && width == WIDTH && height == HEIGHT) {
++        if (drawn && !invalid && pixels == present_target && agrees_with_frame(pixels, hud_pixels)) {
++            layers = (HudLayers){
++                .hud = hud_pixels,
++                .stage_tail = buffer_layer == DRAW_HUD ? stage_tail : NULL,
++                .stage = true,
++                .dialogue = buffer_layer == DRAW_DIALOGUE_PROMPT,
++            };
++        } else if (!drawn && !invalid && pixels == world_present) {
++            // During closing the world redraws behind the existing prompt.
++            // Accept the cached prompt only if the presented margins match it.
++            if (agrees_with_frame(pixels, NULL)) {
++                layers.stage = true;
++            } else if (buffer_layer == DRAW_DIALOGUE_PROMPT && world_source == source_target &&
++                       agrees_with_frame(pixels, hud_pixels)) {
++                layers = (HudLayers){.hud = hud_pixels, .stage = true, .dialogue = true};
++            }
++        }
++    }
++    drawn = invalid = false;
++    present_target = NULL;
++    world_source = world_present = NULL;
++    return layers;
++}
+diff --git a/source/runtime/hud_layers.h b/source/runtime/hud_layers.h
+new file mode 100644
+index 0000000..6b5217e
+--- /dev/null
++++ b/source/runtime/hud_layers.h
+@@ -0,0 +1,18 @@
++#ifndef DRUSH_HUD_LAYERS_H
++#define DRUSH_HUD_LAYERS_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include "portrait.h"
++
++typedef struct {
++    const uint16_t *hud;
++    const uint16_t *stage_tail;
++    bool stage;
++    bool dialogue;
++} HudLayers;
++
++void hud_layers_configure(const char *game_path);
++HudLayers hud_layers_present(const uint16_t *pixels, int width, int height);
++
++#endif
+diff --git a/source/runtime/nanojava_bridge.c b/source/runtime/nanojava_bridge.c
+new file mode 100644
+index 0000000..7b34d01
+--- /dev/null
++++ b/source/runtime/nanojava_bridge.c
+@@ -0,0 +1,62 @@
++#include "midp/midp.h"
++#include "util/zip.h"
++#include "vm/vm.h"
++#include "nanojava_bridge.h"
++#include "hud_layers.h"
++
++static const char *last_error;
++
++const char *nanojava_error(void)
++{
++    return last_error;
++}
++
++void nanojava_request_exit(void)
++{
++    vm.exit_requested = true;
++}
++
++bool nanojava_is_exiting(void)
++{
++    return vm.exit_requested;
++}
++
++int nanojava_run(const char *classlib_path, const char *game_path, void (*poll)(void))
++{
++    // This frame stays active while the VM runs and scans the native stack.
++    int stack_base;
++    heap_set_stack_base(&stack_base);
++    last_error = NULL;
++
++    Zip *classlib = zip_open_file(classlib_path);
++    if (!classlib) {
++        last_error = "Cannot open classlib.jar";
++        return 1;
++    }
++    Zip *app = zip_open_file(game_path);
++    if (!app) {
++        zip_close(classlib);
++        last_error = "Cannot open game.jar";
++        return 1;
++    }
++
++    VMOptions opt = {.heap_size = 8u << 20, .stack_slots = 16384, .max_frames = 512};
++    hud_layers_configure(game_path);
++    vm_init(&opt);
++    midp_init();
++    res_set_system(classlib);
++    res_add_app_zip(app);
++    const char *args[] = {"-midlet", ""};
++    int code = 1;
++    if (vm_boot(args, 2)) {
++        vm_poll_hook = poll;
++        code = vm_run();
++        if (vm.uncaught) code = 1;
++        if (code) last_error = "MIDlet exited with a VM error";
++    } else {
++        last_error = "Nano Java boot failed";
++    }
++    vm_shutdown();
++    midp_shutdown();
++    return code;
++}
+diff --git a/source/runtime/nanojava_bridge.h b/source/runtime/nanojava_bridge.h
+new file mode 100644
+index 0000000..78cbbeb
+--- /dev/null
++++ b/source/runtime/nanojava_bridge.h
+@@ -0,0 +1,11 @@
++#ifndef DRUSH_NANOJAVA_BRIDGE_H
++#define DRUSH_NANOJAVA_BRIDGE_H
++
++#include <stdbool.h>
++
++int nanojava_run(const char *classlib_path, const char *game_path, void (*poll)(void));
++void nanojava_request_exit(void);
++bool nanojava_is_exiting(void);
++const char *nanojava_error(void);
++
++#endif
+diff --git a/source/runtime/panel_3ds.c b/source/runtime/panel_3ds.c
+new file mode 100644
+index 0000000..559bab9
+--- /dev/null
++++ b/source/runtime/panel_3ds.c
+@@ -0,0 +1,113 @@
++#include "panel_3ds.h"
++#include "portrait.h"
++
++#include <stdio.h>
++#include <string.h>
++
++enum { BUTTON_X = 16, BUTTON_Y = 126, BUTTON_W = 138, BUTTON_H = 56, RIGHT_X = 166 };
++static C3D_RenderTarget *screen;
++static C2D_TextBuf text_buffer;
++static char left_label[32], right_label[32];
++static bool dirty;
++
++bool runtime_panel_init(void)
++{
++    text_buffer = C2D_TextBufNew(200);
++    if (!text_buffer) return false;
++    screen = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
++    if (!screen) {
++        runtime_panel_exit();
++        return false;
++    }
++    dirty = true;
++    return true;
++}
++
++void runtime_panel_exit(void)
++{
++    if (text_buffer) C2D_TextBufDelete(text_buffer);
++    text_buffer = NULL;
++    screen = NULL;
++}
++
++int runtime_panel_hit(int x, int y)
++{
++    if (y >= 41 && y < 66 && x >= 187 && x < 304) return PANEL_TOUCH_VOLUME;
++    if (y >= BUTTON_Y && y < BUTTON_Y + BUTTON_H) {
++        if (x >= BUTTON_X && x < BUTTON_X + BUTTON_W) return KEY_L;
++        if (x >= RIGHT_X && x < RIGHT_X + BUTTON_W) return KEY_R;
++    }
++    if (y >= 69 && y < 106 && x >= 16 && x < 304) return KEY_SELECT;
++    return 0;
++}
++
++void runtime_panel_labels(const char *left, const char *right)
++{
++    if (!left || !*left) left = "Left soft key";
++    if (!right || !*right) right = "Right soft key";
++    if (!strcmp(left_label, left) && !strcmp(right_label, right)) return;
++    snprintf(left_label, sizeof left_label, "%s", left);
++    snprintf(right_label, sizeof right_label, "%s", right);
++    dirty = true;
++}
++
++bool runtime_panel_dirty(void) { return dirty; }
++
++static void label(const char *str, float x, float y, float size, float max_width, u32 color)
++{
++    C2D_Text text;
++    if (!C2D_TextParse(&text, text_buffer, str)) return;
++    C2D_TextOptimize(&text);
++    float width;
++    C2D_TextGetDimensions(&text, size, size, &width, NULL);
++    if (width > max_width) size *= max_width / width;
++    C2D_DrawText(&text, C2D_WithColor, x, y, 0.5f, size, size, color);
++}
++
++void runtime_panel_draw(const char *mode, unsigned volume, u32 touch_button,
++                        const C2D_Image *hud, bool dialogue)
++{
++    const u32 bg = C2D_Color32(18, 25, 31, 255);
++    const u32 card = C2D_Color32(33, 47, 55, 255);
++    const u32 active = C2D_Color32(50, 88, 84, 255);
++    const u32 ink = C2D_Color32(243, 247, 244, 255);
++    const u32 muted = C2D_Color32(175, 196, 190, 255);
++    const u32 accent = C2D_Color32(145, 220, 191, 255);
++
++    C2D_TargetClear(screen, bg);
++    C2D_SceneBegin(screen);
++    C2D_TextBufClear(text_buffer);
++    if (hud) {
++        const float x = (320 - PORTRAIT_WIDTH) / 2.0f;
++        if (!dialogue) C2D_DrawImageAt(hud[0], x, 0, 0, NULL, 1.0f, 1.0f);
++        C2D_DrawImageAt(hud[1], x, 240 - (PORTRAIT_HEIGHT - PORTRAIT_HUD_LOWER_Y),
++                        0, NULL, 1.0f, 1.0f);
++    } else {
++        label("Diamond Rush", 16, 13, 0.78f, 288, ink);
++    }
++    label(volume ? "Áudio ativo" : "Áudio indisponível", 16, 43, 0.46f, 164,
++          volume ? accent : muted);
++    if (volume) {
++        char volume_text[24];
++        snprintf(volume_text, sizeof volume_text, "Volume  %u%%", volume);
++        C2D_DrawRectSolid(187, 41, 0, 117, 25, card);
++        label(volume_text, 198, 45, 0.49f, 95, accent);
++    }
++    C2D_DrawRectSolid(16, 69, 0, 288, 37, card);
++    label("VIDEO / SELECT", 26, 79, 0.42f, 102, muted);
++    label(mode, 135, 77, 0.52f, 156, ink);
++    C2D_DrawRectSolid(BUTTON_X, BUTTON_Y, 0, BUTTON_W, BUTTON_H,
++                      touch_button == KEY_L ? active : card);
++    C2D_DrawRectSolid(RIGHT_X, BUTTON_Y, 0, BUTTON_W, BUTTON_H,
++                      touch_button == KEY_R ? active : card);
++    label("L", BUTTON_X + 10, BUTTON_Y + 5, 0.45f, 118, accent);
++    label("R", RIGHT_X + 10, BUTTON_Y + 5, 0.45f, 118, accent);
++    label(left_label, BUTTON_X + 10, BUTTON_Y + 25, 0.57f, 118, ink);
++    label(right_label, RIGHT_X + 10, BUTTON_Y + 25, 0.57f, 118, ink);
++    if (hud) {
++        label("X = 5   Y = *   SELECT = vídeo", 16, 184, 0.42f, 288, muted);
++    } else {
++        label("A Ação   B Voltar   X = 5   Y = *", 16, 209, 0.46f, 288, muted);
++    }
++    dirty = false;
++}
+diff --git a/source/runtime/panel_3ds.h b/source/runtime/panel_3ds.h
+new file mode 100644
+index 0000000..f9de163
+--- /dev/null
++++ b/source/runtime/panel_3ds.h
+@@ -0,0 +1,16 @@
++#ifndef DRUSH_PANEL_3DS_H
++#define DRUSH_PANEL_3DS_H
++
++#include <citro2d.h>
++
++bool runtime_panel_init(void);
++void runtime_panel_exit(void);
++enum { PANEL_TOUCH_VOLUME = -1 };
++int runtime_panel_hit(int x, int y);
++void runtime_panel_labels(const char *left, const char *right);
++bool runtime_panel_dirty(void);
++// Optional HUD images, top strip first and bottom strip second.
++void runtime_panel_draw(const char *mode, unsigned volume, u32 touch_button,
++                        const C2D_Image *hud, bool dialogue);
++
++#endif
+diff --git a/source/runtime/runtime_3ds.c b/source/runtime/runtime_3ds.c
+new file mode 100644
+index 0000000..87aae36
+--- /dev/null
++++ b/source/runtime/runtime_3ds.c
+@@ -0,0 +1,327 @@
++#include <3ds.h>
++#include <citro2d.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/time.h>
++
++#include "midp/midp.h"
++#include "audio_3ds.h"
++#include "hud_layers.h"
++#include "nanojava_bridge.h"
++#include "panel_3ds.h"
++#include "pal/pal.h"
++#include "portrait.h"
++
++#define APP_DIR "sdmc:/3ds/DiamondRush3DS-runtime"
++
++static const char rms_path[] = APP_DIR "/rms";
++static bool rms_ready;
++static C3D_Tex texture;
++static C3D_RenderTarget *top;
++static u32 pressed, released;
++static u32 former_buttons, touch_button;
++static bool panel_active, panel_redraw;
++static const u32 dpad_buttons = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
++static int y_code = '*';
++static bool select_used_for_digit;
++static bool layers_shown;
++static bool dialogue_shown;
++static enum { VIDEO_AUTO, VIDEO_SHARP, VIDEO_SMOOTH, VIDEO_ROTATED, VIDEO_COUNT } video_mode;
++static const char *const video_names[] = {"Automático", "Tela inteira", "Suave", "Girado 1:1"};
++static bool filter_changed = true;
++
++#define FRAME_REGION(y, h) { \
++    .width = PORTRAIT_WIDTH, .height = (h), .left = 0.0f, \
++    .right = (float)PORTRAIT_WIDTH / PORTRAIT_TEXTURE_WIDTH, \
++    .top = 1.0f - (float)(y) / PORTRAIT_TEXTURE_HEIGHT, \
++    .bottom = 1.0f - (float)((y) + (h)) / PORTRAIT_TEXTURE_HEIGHT, \
++}
++static const Tex3DS_SubTexture full_region = FRAME_REGION(0, PORTRAIT_HEIGHT);
++static const Tex3DS_SubTexture stage_region = FRAME_REGION(PORTRAIT_HUD_HEIGHT, PORTRAIT_STAGE_HEIGHT);
++static const Tex3DS_SubTexture hud_top = FRAME_REGION(PORTRAIT_HUD_ATLAS_Y, PORTRAIT_HUD_HEIGHT);
++static const Tex3DS_SubTexture hud_bottom =
++    FRAME_REGION(PORTRAIT_HUD_ATLAS_Y + PORTRAIT_HUD_HEIGHT, PORTRAIT_HEIGHT - PORTRAIT_HUD_LOWER_Y);
++#undef FRAME_REGION
++
++static const struct { u32 button; int code, rotated_code; } keymap[] = {
++    {KEY_DUP, -1, -3}, {KEY_DDOWN, -2, -4}, {KEY_DLEFT, -3, -2}, {KEY_DRIGHT, -4, -1},
++    {KEY_A, -5, -5}, {KEY_L, -6, -6}, {KEY_R, -7, -7}, {KEY_X, '5', '5'},
++};
++
++static void draw_frame(const uint16_t *pixels, HudLayers layers);
++
++int64_t pal_time_ms(void)
++{
++    const uint64_t ticks = svcGetSystemTick();
++    return (int64_t)((ticks / SYSCLOCK_ARM11) * 1000 +
++                     (ticks % SYSCLOCK_ARM11) * 1000 / SYSCLOCK_ARM11);
++}
++
++int64_t pal_epoch_ms(void)
++{
++    struct timeval wall;
++    if (gettimeofday(&wall, NULL) != 0) return 0;
++    return (int64_t)wall.tv_sec * 1000 + wall.tv_usec / 1000;
++}
++
++void pal_console_write(const char *s, int len)
++{
++#ifdef DRUSH_DEBUG
++    if (!panel_active && len > 0) fwrite(s, 1, (size_t)len, stdout);
++#else
++    (void)s;
++    (void)len;
++#endif
++}
++
++bool pal_poll_event(NjEvent *ev)
++{
++    for (size_t i = 0; i < sizeof(keymap) / sizeof(keymap[0]); ++i) {
++        const int code = video_mode == VIDEO_ROTATED ? keymap[i].rotated_code : keymap[i].code;
++        if (pressed & keymap[i].button) {
++            pressed &= ~keymap[i].button;
++            *ev = (NjEvent){EV_KEY_DOWN, code, 0};
++            return true;
++        }
++        if (released & keymap[i].button) {
++            released &= ~keymap[i].button;
++            *ev = (NjEvent){EV_KEY_UP, code, 0};
++            return true;
++        }
++    }
++    if (pressed & KEY_Y) {
++        pressed &= ~KEY_Y;
++        *ev = (NjEvent){EV_KEY_DOWN, y_code, 0};
++        return true;
++    }
++    if (released & KEY_Y) {
++        released &= ~KEY_Y;
++        *ev = (NjEvent){EV_KEY_UP, y_code, 0};
++        return true;
++    }
++    return false;
++}
++
++static void poll_runtime(void)
++{
++    if (!aptMainLoop()) {
++        nanojava_request_exit();
++        return;
++    }
++    hidScanInput();
++    if (panel_active && (hidKeysDown() & KEY_TOUCH)) {
++        touchPosition point;
++        hidTouchRead(&point);
++        const int action = runtime_panel_hit(point.px, point.py);
++        if (action == PANEL_TOUCH_VOLUME) runtime_audio_cycle_gain();
++        touch_button = action >= 0 ? (u32)action : 0;
++        panel_redraw = true;
++    } else if (touch_button && !(hidKeysHeld() & KEY_TOUCH)) {
++        touch_button = 0;
++        panel_redraw = true;
++    }
++    u32 buttons = hidKeysHeld() | touch_button;
++    if (buttons & KEY_B) buttons |= KEY_R;
++    pressed = buttons & ~former_buttons;
++    released = former_buttons & ~buttons;
++    former_buttons = buttons;
++    if (pressed & KEY_START) {
++        nanojava_request_exit();
++        return;
++    }
++    if (pressed & KEY_Y) {
++        // Latch the code so releasing SELECT first still releases the same key.
++        y_code = buttons & KEY_SELECT ? '0' : '*';
++        if (y_code == '0') select_used_for_digit = true;
++    }
++    if (released & KEY_SELECT) {
++        // Defer the video shortcut until we know SELECT was not a modifier.
++        if (!select_used_for_digit && !((buttons | released) & dpad_buttons)) {
++            video_mode = (video_mode + 1) % VIDEO_COUNT;
++            filter_changed = true;
++            panel_redraw = true;
++            if (!panel_active) printf("Video: %s\n", video_names[video_mode]);
++        }
++        select_used_for_digit = false;
++    }
++    midp_poll();
++    runtime_audio_pump();
++    if (panel_active && (panel_redraw || runtime_panel_dirty())) {
++        draw_frame(NULL, (HudLayers){0});
++    }
++}
++
++void pal_wait(int64_t until_ms)
++{
++    int64_t delay = until_ms < 0 ? 8 : until_ms - pal_time_ms();
++    if (delay > 8) delay = 8;
++    if (delay > 0) svcSleepThread(delay * 1000000);
++}
++
++void pal_screen_size(int *w, int *h)
++{
++    *w = PORTRAIT_WIDTH;
++    *h = PORTRAIT_HEIGHT;
++}
++
++static void draw_frame(const uint16_t *pixels, HudLayers layers)
++{
++    // FrameBegin waits for the previous draw before the CPU rewrites the texture.
++    if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW)) return;
++    if (pixels) {
++        const bool use_stage = panel_active && video_mode == VIDEO_AUTO && layers.stage;
++        const bool split = use_stage && layers.hud;
++        bool hud_changed = false;
++        if (split) {
++            hud_changed = portrait_pack_layers(texture.data, pixels, layers.hud, layers.stage_tail);
++        } else {
++            portrait_pack_ds_rgb555(texture.data, pixels);
++        }
++        const bool dialogue = split && layers.dialogue;
++        if (split != layers_shown || dialogue != dialogue_shown || hud_changed) {
++            panel_redraw = true;
++        }
++        layers_shown = split;
++        dialogue_shown = dialogue;
++        C3D_TexFlush(&texture);
++        C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
++        C2D_SceneBegin(top);
++        if (filter_changed) {
++            const GPU_TEXTURE_FILTER_PARAM filter = video_mode == VIDEO_SMOOTH ? GPU_LINEAR : GPU_NEAREST;
++            C3D_TexSetFilter(&texture, filter, filter);
++            C3D_TexBind(0, &texture);
++            filter_changed = false;
++        }
++        C2D_Image frame = { &texture, &full_region };
++        if (video_mode == VIDEO_ROTATED) {
++            C2D_DrawImageAtRotated(frame, 200.0f, 120.0f, 0, 1.57079632679f, NULL, 1.0f, 1.0f);
++        } else if (use_stage) {
++            frame.subtex = &stage_region;
++            C2D_DrawImageAt(frame, (400 - PORTRAIT_WIDTH) / 2, 0, 0, NULL, 1.0f, 1.0f);
++        } else {
++            C2D_DrawImageAt(frame, (400 - PORTRAIT_OUTPUT_WIDTH) / 2, 0, 0, NULL,
++                            (float)PORTRAIT_OUTPUT_WIDTH / PORTRAIT_WIDTH,
++                            (float)PORTRAIT_OUTPUT_HEIGHT / PORTRAIT_HEIGHT);
++        }
++    }
++    if (panel_active && (panel_redraw || runtime_panel_dirty())) {
++        const C2D_Image hud[] = {{&texture, &hud_top}, {&texture, &hud_bottom}};
++        const unsigned volume = pal_audio_available() ? runtime_audio_gain() : 0;
++        runtime_panel_draw(video_names[video_mode], volume, touch_button,
++                           layers_shown ? hud : NULL, dialogue_shown);
++        panel_redraw = false;
++    }
++    C3D_FrameEnd(0);
++}
++
++void pal_present(const uint16_t *px, int w, int h)
++{
++    const HudLayers layers = hud_layers_present(px, w, h);
++    if (!nanojava_is_exiting() && px && w == PORTRAIT_WIDTH && h == PORTRAIT_HEIGHT) {
++        draw_frame(px, layers);
++    }
++}
++
++void pal_soft_labels(const char *left, const char *right)
++{
++    if (panel_active) runtime_panel_labels(left, right);
++}
++
++const char *pal_data_dir(void)
++{
++    return rms_ready ? rms_path : NULL;
++}
++
++static void wait_for_exit(void)
++{
++    puts("START: exit");
++    while (aptMainLoop()) {
++        hidScanInput();
++        if (hidKeysDown() & KEY_START) break;
++        gspWaitForVBlank();
++    }
++}
++
++void pal_fatal(const char *msg)
++{
++    runtime_audio_exit();
++    if (panel_active) {
++        if (C3D_FrameBegin(0)) C3D_FrameEnd(0);
++        consoleInit(GFX_BOTTOM, NULL);
++        panel_active = false;
++    }
++    printf("Nano Java error:\n%s\n", msg);
++    wait_for_exit();
++    exit(EXIT_FAILURE);
++}
++
++int main(void)
++{
++    gfxInitDefault();
++    consoleInit(GFX_BOTTOM, NULL);
++    puts("DiamondRush3DS - Java ME runtime");
++    puts("D-pad: move   A: fire   L/R: soft keys");
++    puts("X: 5   Y: *   SELECT+Y: 0");
++    puts("SELECT: switch display mode");
++    puts("START: exit");
++    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
++        puts("Citro3D initialization failed");
++        wait_for_exit();
++        gfxExit();
++        return 1;
++    }
++    if (!C2D_Init(224)) {
++        puts("Citro2D initialization failed");
++        wait_for_exit();
++        C3D_Fini();
++        gfxExit();
++        return 1;
++    }
++    C2D_Prepare();
++    top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
++    const bool texture_ready = top && C3D_TexInit(
++        &texture, PORTRAIT_TEXTURE_WIDTH, PORTRAIT_TEXTURE_HEIGHT, GPU_RGB565);
++    int code = 1;
++    if (texture_ready) {
++        memset(texture.data, 0, texture.size);
++        struct stat info;
++        rms_ready = mkdir(rms_path, 0777) == 0 ||
++            (errno == EEXIST && stat(rms_path, &info) == 0 && S_ISDIR(info.st_mode));
++        if (!rms_ready) puts("RMS directory unavailable");
++        if (!runtime_audio_init()) puts("Audio unavailable");
++        gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
++        gfxSetDoubleBuffering(GFX_BOTTOM, true);
++        panel_active = runtime_panel_init();
++        if (panel_active) {
++            runtime_panel_labels(NULL, NULL);
++            draw_frame(NULL, (HudLayers){0});
++        } else {
++            consoleInit(GFX_BOTTOM, NULL);
++            puts("Touch panel unavailable");
++        }
++        code = nanojava_run(APP_DIR "/classlib.jar", APP_DIR "/game.jar", poll_runtime);
++    } else {
++        puts("Cannot allocate display texture");
++    }
++    runtime_audio_exit();
++    if (code) {
++        if (panel_active) {
++            if (C3D_FrameBegin(0)) C3D_FrameEnd(0);
++            consoleInit(GFX_BOTTOM, NULL);
++            panel_active = false;
++        }
++        const char *error = nanojava_error();
++        if (error) puts(error);
++        wait_for_exit();
++    }
++    if (C3D_FrameBegin(0)) C3D_FrameEnd(0);
++    runtime_panel_exit();
++    if (texture_ready) C3D_TexDelete(&texture);
++    C2D_Fini();
++    C3D_Fini();
++    gfxExit();
++    return code;
++}
+diff --git a/tools/build_3ds_docker.sh b/tools/build_3ds_docker.sh
+new file mode 100644
+index 0000000..00cf802
+--- /dev/null
++++ b/tools/build_3ds_docker.sh
+@@ -0,0 +1,36 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
++docker_command=(docker)
++if [[ ${1:-} == --sudo ]]; then
++    docker_command=(sudo docker)
++    shift
++fi
++app=diagnostic
++if [[ ${1:-} == --runtime ]]; then
++    app=runtime
++    shift
++fi
++if (( $# != 0 )); then
++    printf 'Uso: bash tools/build_3ds_docker.sh [--sudo] [--runtime]\n' >&2
++    exit 2
++fi
++
++image=devkitpro/devkitarm@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5
++"${docker_command[@]}" run --rm --user "$(id -u):$(id -g)" \
++    --mount "type=bind,source=$PWD,target=/project" --workdir /project \
++    "$image" bash -c '
++        set -e
++        export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
++        export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
++        arm-none-eabi-gcc --version
++        dkp-pacman -Q devkitARM libctru citro2d citro3d
++        make PROFILE=release APP="$1"
++        make PROFILE=debug APP="$1"
++        if [[ "$1" == runtime ]]; then
++            sha256sum build/runtime-{release,debug}/DiamondRush3DS-runtime.3dsx
++        else
++            sha256sum build/{release,debug}/DiamondRush3DS.3dsx
++        fi
++    ' build_3ds "$app"
+diff --git a/tools/jar_report.py b/tools/jar_report.py
+new file mode 100644
+index 0000000..313dd29
+--- /dev/null
++++ b/tools/jar_report.py
+@@ -0,0 +1,155 @@
++#!/usr/bin/env python3
++"""Read-only inventory of local Java ME archives. Prints JSON to stdout."""
++
++import argparse
++from collections import Counter
++import io
++import json
++from pathlib import Path
++import re
++import struct
++import zipfile
++
++
++MAX_ENTRY = 8 * 1024 * 1024
++EXTERNAL = re.compile(
++    r"(?:java/|javax/|com/nokia/|com/siemens/|com/sonyericsson/|"
++    r"com/motorola/|com/samsung/)[\w/$]+", re.ASCII
++)
++
++
++def manifest_fields(data):
++    fields = {}
++    unfolded = re.sub(rb"\r?\n ", b"", data)
++    for line in unfolded.splitlines():
++        if not line:
++            break
++        key, separator, value = line.partition(b": ")
++        if separator:
++            fields[key.decode("ascii").lower()] = value.decode("utf-8", "replace")
++    return fields
++
++
++def class_references(data):
++    if data[:4] != b"\xca\xfe\xba\xbe":
++        raise ValueError("invalid class magic")
++    stream = io.BytesIO(data)
++    stream.seek(6)
++    major, count = struct.unpack(">HH", stream.read(4))
++    sizes = {
++        3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4,
++        12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2,
++    }
++    references = set()
++    index = 1
++    while index < count:
++        tag = stream.read(1)
++        if not tag:
++            raise ValueError("truncated constant pool")
++        kind = tag[0]
++        if kind == 1:
++            length, = struct.unpack(">H", stream.read(2))
++            value = stream.read(length)
++            if len(value) != length:
++                raise ValueError("truncated UTF-8 constant")
++            references.update(EXTERNAL.findall(value.decode("ascii", "replace")))
++        else:
++            if kind not in sizes:
++                raise ValueError(f"unknown constant pool tag {kind}")
++            if len(stream.read(sizes[kind])) != sizes[kind]:
++                raise ValueError("truncated constant pool entry")
++        index += 2 if kind in (5, 6) else 1
++    return major, references
++
++
++def asset_type(header, suffix):
++    if len(header) >= 24 and header.startswith(b"\x89PNG\r\n\x1a\n"):
++        if header[8:16] == b"\x00\x00\x00\rIHDR":
++            return "png", struct.unpack_from(">II", header, 16)
++    if len(header) >= 10 and header[:6] in (b"GIF87a", b"GIF89a"):
++        return "gif", struct.unpack_from("<HH", header, 6)
++    if header.startswith(b"MThd"):
++        return "midi", None
++    if header.startswith(b"\xff\xd8\xff"):
++        return "jpeg", None
++    return suffix, None
++
++
++def inventory(path):
++    with zipfile.ZipFile(path) as jar:
++        entries = [entry for entry in jar.infolist() if not entry.is_dir()]
++        if len({entry.filename for entry in entries}) != len(entries):
++            raise ValueError("duplicate ZIP entries")
++        manifest = jar.getinfo("META-INF/MANIFEST.MF")
++        if manifest.file_size > MAX_ENTRY:
++            raise ValueError("manifest exceeds inspection limit")
++        fields = manifest_fields(jar.read(manifest))
++        classes = Counter()
++        references = set()
++        formats = {}
++        paths_by_format = {}
++        images = Counter()
++        error_entries = []
++        for entry in entries:
++            suffix = Path(entry.filename).suffix.lower().lstrip(".") or "(no suffix)"
++            try:
++                with jar.open(entry) as content:
++                    if suffix == "class":
++                        if entry.file_size > MAX_ENTRY:
++                            raise ValueError("class exceeds inspection limit")
++                        major, names = class_references(content.read(MAX_ENTRY + 1))
++                        classes[major] += 1
++                        references.update(names)
++                        detected, dimensions = "class", None
++                    else:
++                        detected, dimensions = asset_type(content.read(24), suffix)
++            except (EOFError, ValueError, RuntimeError, NotImplementedError, struct.error,
++                    zipfile.BadZipFile) as error:
++                error_entries.append({"entry": entry.filename, "error": str(error)})
++                detected, dimensions = suffix, None
++            counters = formats.setdefault(detected, Counter())
++            counters.update(files=1, raw_bytes=entry.file_size,
++                            compressed_bytes=entry.compress_size)
++            paths_by_format.setdefault(detected, []).append(entry.filename)
++            if dimensions:
++                images[dimensions] += 1
++
++        return {
++            "archive": str(path),
++            "manifest": fields,
++            "entries": len(entries),
++            "class_files": formats.get("class", {}).get("files", 0),
++            "parsed_classes_by_major": dict(classes),
++            "external_class_candidates": sorted(references),
++            "formats": formats,
++            "paths_by_format": paths_by_format,
++            "dimensions_png_gif": {f"{w}x{h}": n for (w, h), n in sorted(images.items())},
++            "raw_bytes": sum(entry.file_size for entry in entries),
++            "compressed_payload_bytes": sum(entry.compress_size for entry in entries),
++            "known_images_rgba8_resident_bytes": sum(4 * w * h * n
++                                                     for (w, h), n in images.items()),
++            "largest_raw_entry_bytes": max((entry.file_size for entry in entries), default=0),
++            "errors": error_entries,
++        }
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("jar", nargs="+", type=Path)
++    args = parser.parse_args()
++    reports = []
++    failed = False
++    for path in args.jar:
++        try:
++            report = inventory(path)
++            failed |= bool(report["errors"])
++        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
++            report = {"archive": str(path), "error": str(error)}
++            failed = True
++        reports.append(report)
++    print(json.dumps(reports, ensure_ascii=False, indent=2, sort_keys=True))
++    return int(failed)
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tools/run_vimap_desktop.sh b/tools/run_vimap_desktop.sh
+new file mode 100644
+index 0000000..495996b
+--- /dev/null
++++ b/tools/run_vimap_desktop.sh
+@@ -0,0 +1,36 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
++project_dir="$PWD"
++game="$project_dir/Diamond Rush (2013)(ViMAP)(v2.0.0)( DIAMOND Dopod S1)(a).jar"
++game_sha=510b1438a3903b5cce8c16d16bb961ec523b58203cb41ab5265ec4cab4ac26bb
++runtime_sha=27eb4f51d4201b6f7682ed0259d08d86e0410d41f572412812fe1ae928df9688
++runtime_url=https://github.com/TASEmulators/freej2me-plus/releases/download/1.52/freej2me-v1.52.zip
++
++for command in curl sha256sum unzip java; do
++    command -v "$command" >/dev/null || {
++        printf 'Comando necessário: %s\n' "$command" >&2
++        exit 1
++    }
++done
++printf '%s  %s\n' "$game_sha" "$game" | sha256sum --check --status || {
++    printf 'JAR ViMAP (a) ausente ou diferente do arquivo inspecionado.\n' >&2
++    exit 1
++}
++
++mkdir -p -- "$project_dir/private"
++run_dir=$(mktemp -d -- "$project_dir/private/vimap-desktop.XXXXXX")
++cd -- "$run_dir"
++printf 'Arquivos do teste: %s\n' "$run_dir"
++curl --fail --location --connect-timeout 10 --max-time 120 \
++    --output freej2me.zip "$runtime_url"
++printf '%s  %s\n' "$runtime_sha" freej2me.zip | sha256sum --check
++unzip -q freej2me.zip
++mapfile -d '' -t runtime_jars < <(find . -type f -iname freej2me.jar -print0)
++if (( ${#runtime_jars[@]} != 1 )); then
++    printf 'Esperava um único freej2me.jar na distribuição oficial.\n' >&2
++    exit 1
++fi
++
++exec java -jar "${runtime_jars[0]}" "$game"
+diff --git a/tools/test_audio_mixer.c b/tools/test_audio_mixer.c
+new file mode 100644
+index 0000000..8ef8406
+--- /dev/null
++++ b/tools/test_audio_mixer.c
+@@ -0,0 +1,51 @@
++#include <assert.h>
++#include <stdio.h>
++
++#include "audio/synth.h"
++#include "audio_mixer.h"
++
++enum { FRAME_COUNT = 512 };
++static int16_t output[2 * FRAME_COUNT];
++
++static bool has_audio(void)
++{
++    for (unsigned i = 0; i < 2 * FRAME_COUNT; ++i) {
++        if (output[i] != 0) return true;
++    }
++    return false;
++}
++
++int main(void)
++{
++    audio_mixer_init();
++    audio_mixer_set_gain(100);
++    audio_mixer_render(output, FRAME_COUNT);
++    assert(!has_audio());
++
++    static int16_t pcm[FRAME_COUNT * 4];
++    for (unsigned i = 0; i < FRAME_COUNT * 4; ++i) {
++        pcm[i] = i % 2 ? 12000 : -12000;
++    }
++    synth_pcm(0, pcm, FRAME_COUNT * 4, RUNTIME_AUDIO_RATE, 0, 100);
++    audio_mixer_render(output, FRAME_COUNT);
++    assert(output[0] < 0 && output[1] < 0);
++    assert(output[2] > 0 && output[3] > 0);
++    const int16_t normal = output[2];
++    audio_mixer_set_gain(200);
++    audio_mixer_render(output, FRAME_COUNT);
++    assert(output[2] >= normal * 2 - 1 && output[2] <= normal * 2 + 1);
++    synth_volume(0, 0);
++    audio_mixer_render(output, FRAME_COUNT);
++    assert(!has_audio());
++    synth_stop(0);
++
++    const NjaEvent song[] = {{0, 0x90, 60, 127, 0}, {100, 0x80, 60, 0, 0}};
++    synth_song(1, song, 2, 0, 100);
++    audio_mixer_render(output, FRAME_COUNT);
++    assert(has_audio());
++    synth_stop(1);
++    audio_mixer_render(output, FRAME_COUNT);
++    assert(!has_audio());
++    puts("audio mixer: PCM, MIDI, volume and stop passed");
++    return 0;
++}
+diff --git a/tools/test_j2me_desktop.py b/tools/test_j2me_desktop.py
+new file mode 100644
+index 0000000..e08b819
+--- /dev/null
++++ b/tools/test_j2me_desktop.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python3
++"""Capture private test frames from the FreeJ2ME-Plus 1.52 Libretro Java frontend."""
++
++import argparse
++import hashlib
++import os
++from pathlib import Path
++import select
++import shutil
++import struct
++import subprocess
++import tempfile
++import time
++import urllib.parse
++import zlib
++
++
++def read_exact(pipe, size, deadline):
++    data = bytearray()
++    while len(data) < size:
++        if not select.select([pipe], [], [], max(0, deadline - time.monotonic()))[0]:
++            raise TimeoutError("FreeJ2ME-Plus did not return data")
++        chunk = os.read(pipe.fileno(), size - len(data))
++        if not chunk:
++            raise EOFError("FreeJ2ME-Plus closed its output pipe")
++        data.extend(chunk)
++    return bytes(data)
++
++
++def capture(pipe):
++    deadline = time.monotonic() + 5
++    while read_exact(pipe, 1, deadline) != b"\xfe":
++        if time.monotonic() >= deadline:
++            raise TimeoutError("no framebuffer marker")
++    header = b"\xfe" + read_exact(pipe, 15, deadline)
++    width, height = struct.unpack_from(">HH", header, 1)
++    if not (1 <= width <= 800 and 1 <= height <= 800):
++        raise ValueError(f"invalid framebuffer size {width}x{height}")
++    if header[14]:
++        raise RuntimeError("the frontend requested a restart")
++    return width, height, read_exact(pipe, width * height * 3, deadline)
++
++
++def write_png(path, width, height, pixels):
++    def chunk(tag, data):
++        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
++
++    stride = width * 3
++    rows = b"".join(b"\0" + pixels[i:i + stride] for i in range(0, len(pixels), stride))
++    path.write_bytes(
++        b"\x89PNG\r\n\x1a\n"
++        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
++        + chunk(b"IDAT", zlib.compress(rows))
++        + chunk(b"IEND", b"")
++    )
++
++
++def send(proc, kind, value=0, payload=b""):
++    proc.stdin.write(struct.pack(">BI", kind, value) + payload)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("frontend", type=Path, help="freej2me-lr.jar from version 1.52")
++    parser.add_argument("midlet", type=Path)
++    parser.add_argument("--width", type=int, default=320)
++    parser.add_argument("--height", type=int, default=240)
++    parser.add_argument("--keys", nargs="*", type=int, default=[],
++                        help="Libretro key indexes: 0–3 directions, 7 action, 8/9 soft keys")
++    parser.add_argument("--save-from", type=Path, help="copy RMS data from a previous test")
++    args = parser.parse_args()
++    frontend = args.frontend.resolve(strict=True)
++    midlet = args.midlet.resolve(strict=True)
++    if not (1 <= args.width <= 800 and 1 <= args.height <= 800):
++        parser.error("width and height must be in 1–800")
++    if any(not 0 <= key <= 19 for key in args.keys):
++        parser.error("key indexes must be in 0–19")
++    if args.save_from is not None and not (args.save_from / "rms").is_dir():
++        parser.error("--save-from must point to a previous test with an rms directory")
++
++    private = Path(__file__).resolve().parents[1] / "private"
++    private.mkdir(exist_ok=True)
++    run_dir = Path(tempfile.mkdtemp(prefix="j2me-test.", dir=private))
++    if args.save_from is not None:
++        shutil.copytree(args.save_from / "rms", run_dir / "rms")
++    print(f"Private test output: {run_dir}", flush=True)
++    settings = [args.width, args.height, 0, 0, 30, 0] + [0] * 20
++    with (run_dir / "stderr.log").open("wb") as errors, subprocess.Popen(
++        ["java", "-Djava.awt.headless=true", "-Dfile.encoding=ISO_8859_1",
++         "-Djava.util.prefs.userRoot=" + str(run_dir),
++         "-jar", str(frontend), *map(str, settings)],
++        cwd=run_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, bufsize=0,
++    ) as proc:
++        try:
++            ready = b"+READY\n"
++            deadline = time.monotonic() + 5
++            prefix = bytearray()
++            while not prefix.endswith(ready):
++                prefix.extend(read_exact(proc.stdout, 1, deadline))
++                if len(prefix) > 8192 or time.monotonic() >= deadline:
++                    raise TimeoutError("no readiness signal")
++            path = urllib.parse.quote(str(midlet)).encode("ascii")
++            send(proc, 10, len(path), path)
++            for number, key in enumerate([None, *args.keys]):
++                if key is not None:
++                    send(proc, 3, key)
++                    time.sleep(0.15)
++                    send(proc, 2, key)
++                time.sleep(2.5 if number == 0 else 0.8)
++                send(proc, 15)
++                width, height, pixels = capture(proc.stdout)
++                frame = run_dir / f"frame-{number:02d}.png"
++                write_png(frame, width, height, pixels)
++                print(f"{frame.name} {width}x{height} {hashlib.sha256(pixels).hexdigest()}",
++                      flush=True)
++        finally:
++            proc.terminate()
++            try:
++                proc.wait(timeout=3)
++            except subprocess.TimeoutExpired:
++                proc.kill()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/test_nanocoat.sh b/tools/test_nanocoat.sh
+new file mode 100644
+index 0000000..67f6fd2
+--- /dev/null
++++ b/tools/test_nanocoat.sh
+@@ -0,0 +1,48 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
++project_dir="$PWD"
++source_dir="$project_dir/private/SquirrelJME"
++build_dir="$project_dir/private/nanocoat-host"
++game="$project_dir/DiamondRush_Nokia_N95_EN_IGP_102.jar"
++
++if [[ ! -f "$source_dir/nanocoat/CMakeLists.txt" || ! -r "$game" ]]; then
++    printf 'Falta o checkout private/SquirrelJME ou o JAR local da edição 1.0.2.\n' >&2
++    exit 1
++fi
++for command in cmake ninja cc git; do
++    if ! command -v "$command" >/dev/null; then
++        printf 'Dependência ausente: %s\n' "$command" >&2
++        exit 1
++    fi
++done
++
++export JAVA_HOME="${SQUIRRELJME_JAVA_HOME:-/usr/lib/jvm/java-11-openjdk-amd64}"
++if [[ ! -x "$JAVA_HOME/bin/java" || ! -x "$JAVA_HOME/bin/javac" ]]; then
++    printf 'Defina SQUIRRELJME_JAVA_HOME com o caminho de um JDK compatível.\n' >&2
++    exit 1
++fi
++export PATH="$JAVA_HOME/bin:$PATH"
++export GRADLE_USER_HOME="$build_dir/gradle-cache"
++git -C "$source_dir" rev-parse HEAD
++java -version
++
++cmake -G Ninja -S "$source_dir/nanocoat" -B "$build_dir/native" \
++    -DCMAKE_BUILD_TYPE=Release \
++    -DSQUIRRELJME_ENABLE_FRONTEND_LIBJVM=ON \
++    -DSQUIRRELJME_ENABLE_TESTING=OFF
++cmake --build "$build_dir/native" --target SquirrelJME --parallel 2
++
++cmake -G Ninja -S "$source_dir" -B "$build_dir/runtime"
++cmake --build "$build_dir/runtime" --target romRelease --parallel 1
++shopt -s nullglob
++roms=("$build_dir/runtime"/squirreljme-*-fast.jar)
++if (( ${#roms[@]} != 1 )); then
++    printf 'Esperava um único JAR otimizado no diretório runtime.\n' >&2
++    exit 1
++fi
++
++mkdir -p "$build_dir/run"
++cd "$build_dir/run"
++exec "$build_dir/native/bin/squirreljme" "-Xrom:${roms[0]}" -jar "$game"
+diff --git a/tools/test_nanojava.sh b/tools/test_nanojava.sh
+new file mode 100644
+index 0000000..b93150a
+--- /dev/null
++++ b/tools/test_nanojava.sh
+@@ -0,0 +1,85 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
++project_dir="$PWD"
++source_dir="$project_dir/private/Nano-Java"
++game="$project_dir/DiamondRush_Nokia_N95_EN_IGP_102.jar"
++java8="${NANOJAVA_JAVA_HOME:-/usr/lib/jvm/java-8-openjdk-amd64}"
++
++mode=${1:-}
++if (( $# > 1 )) || [[ -n "$mode" && $mode != --trace-draw && $mode != --test-layers ]]; then
++    printf 'Uso: %s [--trace-draw|--test-layers]\n' "$0" >&2
++    exit 2
++fi
++
++if [[ ! -r "$game" ]]; then
++    printf 'JAR local 1.0.2 ausente.\n' >&2
++    exit 1
++fi
++if [[ -n "$mode" ]]; then
++    printf '%s  %s\n' '2e55649f88ff74f29b269ac4161e04dede4169f4371d1e32ad0f0e01d635fdd0' \
++        "$game" | sha256sum --check --status || {
++        printf 'O diagnóstico de camadas exige o JAR Nokia 1.0.2 testado neste projeto.\n' >&2
++        exit 1
++    }
++fi
++if [[ ! -x "$java8/bin/javac" || ! -x "$java8/bin/jar" ]]; then
++    printf 'Instale openjdk-8-jdk ou defina NANOJAVA_JAVA_HOME para um JDK 8.\n' >&2
++    exit 1
++fi
++export PATH="$java8/bin:$PATH"
++
++mkdir -p "$project_dir/private"
++if [[ ! -e "$source_dir" ]]; then
++    git clone --depth 1 https://github.com/mostazaniikkkk/Nano-Java.git "$source_dir"
++fi
++git -C "$source_dir" rev-parse HEAD
++make -C "$source_dir" -j2 classlib host
++make -C "$source_dir" test
++
++run_dir=$(mktemp -d -- "$project_dir/private/nanojava-test.XXXXXX")
++printf 'Resultado privado: %s\n' "$run_dir"
++cd "$run_dir"
++mkdir rms
++nanojava="$source_dir/build/host/nanojava"
++if [[ -n "$mode" ]]; then
++    nanojava="$run_dir/nanojava-trace"
++    mapfile -d '' -t objects < <(find "$source_dir/build/host/obj" -name '*.o' -print0)
++    trace_sources=("$project_dir/tools/trace_nanojava_draw.c")
++    if [[ $mode == --test-layers ]]; then
++        trace_sources=("$project_dir/tools/test_nanojava_layers.c"
++                       "$project_dir/source/runtime/hud_layers.c" "$project_dir/source/portrait.c")
++        export NANOJAVA_LAYER_JAR="$game"
++    fi
++    cc -std=c99 -O2 -Wall -Wextra -Werror -I "$source_dir/src" \
++        -I "$project_dir/source" -I "$project_dir/source/runtime" \
++        "${trace_sources[@]}" "${objects[@]}" -lm \
++        -Wl,--wrap=native_register,--wrap=gfx_blit,--wrap=gfx_fill_rect,--wrap=pal_present \
++        -o "$nanojava"
++    export NANOJAVA_DRAW_TRACE="$run_dir/draw.tsv"
++fi
++# Try the same menu-to-game inputs used for the FreeJ2ME comparison.
++keys='2500:-6,2650:-6:up,3500:-6,3650:-6:up,4500:-6,4650:-6:up'
++keys+=',5500:-5,5650:-5:up,6500:-6,6650:-6:up,7500:-5,7650:-5:up'
++keys+=',8500:-6,8650:-6:up,9500:-5,9650:-5:up,10500:-4,10650:-4:up'
++keys+=',11500:-4,11650:-4:up,12500:-4,12650:-4:up,13500:-4,13650:-4:up'
++run_ms=16000
++if [[ $mode == --test-layers ]]; then
++    keys+=',15500:-6,15650:-6:up'
++    run_ms=17000
++fi
++NANOJAVA_STATS=1 timeout 35s "$nanojava" \
++    --classlib "$source_dir/build/classlib.jar" --data rms --screen 240x320 \
++    --run-ms "$run_ms" --keys "$keys" --screenshot frame.ppm --shot-every 1000 \
++    --audio-out audio.wav "$game" 2>&1 | tee runtime.log
++test -s frame.ppm
++if [[ -n "$mode" ]]; then
++    if [[ ! -s stage-layer.ppm || ! -s hud-layer.ppm ]]; then
++        printf 'A execução não produziu o par de camadas validado. Confira draw.tsv e runtime.log.\n' >&2
++        exit 1
++    fi
++fi
++if [[ $mode == --test-layers ]]; then
++    grep -Eq '^3DS atlas: [1-9][0-9]* full before, [1-9][0-9]* gameplay, [1-9][0-9]* dialogue, [0-9]+ world only, [1-9][0-9]* resumed, 0 full after, [1-9][0-9]* overlap pixels$' runtime.log
++fi
+diff --git a/tools/test_nanojava_layers.c b/tools/test_nanojava_layers.c
+new file mode 100644
+index 0000000..a1dba1e
+--- /dev/null
++++ b/tools/test_nanojava_layers.c
+@@ -0,0 +1,109 @@
++/* The Linux host supplies the original frame. Exercise the 3DS texture
++ * packing and read back the same regions sampled by the 3DS renderer. */
++#include "hud_layers.h"
++#include "midp/gfx.h"
++
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static uint16_t texture[PORTRAIT_TEXTURE_WIDTH * PORTRAIT_TEXTURE_HEIGHT];
++static unsigned full_before, split_frames, dialogue_frames, world_only, resumed_frames;
++static unsigned full_after, overlap;
++
++static unsigned index_of(unsigned x, unsigned y)
++{
++    unsigned index = (y / 8 * (PORTRAIT_TEXTURE_WIDTH / 8) + x / 8) * 64;
++    for (unsigned bit = 0; bit < 3; ++bit) {
++        index |= ((x >> bit) & 1u) << (2 * bit);
++        index |= ((y >> bit) & 1u) << (2 * bit + 1);
++    }
++    return index;
++}
++
++static uint16_t rgb565(uint16_t pixel)
++{
++    unsigned r = pixel & 31, g = (pixel >> 5) & 31, b = (pixel >> 10) & 31;
++    return (r << 11) | ((g * 2 + (g >> 4)) << 5) | b;
++}
++
++static void write_layer(const char *path, unsigned first, unsigned height)
++{
++    FILE *file = fopen(path, "wb");
++    assert(file);
++    fprintf(file, "P6\n%d %u\n255\n", PORTRAIT_WIDTH, height);
++    for (unsigned y = first; y < first + height; ++y) {
++        for (unsigned x = 0; x < PORTRAIT_WIDTH; ++x) {
++            const uint16_t p = texture[index_of(x, y)];
++            const uint32_t color = gfx_unpack((p >> 11) | ((p >> 6 & 31) << 5) |
++                                              ((p & 31) << 10));
++            const unsigned char rgb[] = {color >> 16, color >> 8, color};
++            assert(fwrite(rgb, 1, sizeof rgb, file) == sizeof rgb);
++        }
++    }
++    assert(fclose(file) == 0);
++}
++
++static void finish(void)
++{
++    printf("3DS atlas: %u full before, %u gameplay, %u dialogue, %u world only, %u resumed, "
++           "%u full after, %u overlap pixels\n",
++           full_before, split_frames, dialogue_frames, world_only, resumed_frames, full_after, overlap);
++}
++
++static void configure_test(void) __attribute__((constructor));
++static void configure_test(void)
++{
++    const char *path = getenv("NANOJAVA_LAYER_JAR");
++    assert(path);
++    hud_layers_configure(path);
++    atexit(finish);
++}
++
++void __real_pal_present(const uint16_t *pixels, int width, int height);
++void __wrap_pal_present(const uint16_t *pixels, int width, int height)
++{
++    const HudLayers layers = hud_layers_present(pixels, width, height);
++    assert(width == PORTRAIT_WIDTH && height == PORTRAIT_HEIGHT);
++    if (layers.hud) {
++        assert(layers.stage);
++        assert(layers.dialogue == (layers.stage_tail == NULL));
++        portrait_pack_layers(texture, pixels, layers.hud, layers.stage_tail);
++        for (unsigned y = PORTRAIT_HUD_HEIGHT; y < PORTRAIT_STAGE_END; ++y) {
++            for (unsigned x = 0; x < PORTRAIT_WIDTH; ++x) {
++                const uint16_t original = pixels[y * PORTRAIT_WIDTH + x];
++                const uint16_t clean = !layers.stage_tail || y < PORTRAIT_HUD_LOWER_Y ? original :
++                    layers.stage_tail[(y - PORTRAIT_HUD_LOWER_Y) * PORTRAIT_WIDTH + x];
++                const uint16_t uploaded = texture[index_of(x, y)];
++                assert(uploaded == rgb565(clean));
++                if (uploaded != rgb565(original)) ++overlap;
++            }
++        }
++        for (unsigned y = 0; y < PORTRAIT_HUD_LAYER_HEIGHT; ++y)
++            for (unsigned x = 0; x < PORTRAIT_WIDTH; ++x)
++                assert(texture[index_of(x, PORTRAIT_HUD_ATLAS_Y + y)] ==
++                       rgb565(layers.hud[y * PORTRAIT_WIDTH + x]));
++        if (layers.dialogue && ++dialogue_frames == 1) {
++            write_layer("dialogue-stage.ppm", PORTRAIT_HUD_HEIGHT, PORTRAIT_STAGE_HEIGHT);
++            write_layer("dialogue-prompt.ppm", PORTRAIT_HUD_ATLAS_Y, PORTRAIT_HUD_LAYER_HEIGHT);
++        } else if (!layers.dialogue) {
++            if (dialogue_frames) ++resumed_frames;
++            if (++split_frames == 1) {
++                write_layer("stage-layer.ppm", PORTRAIT_HUD_HEIGHT, PORTRAIT_STAGE_HEIGHT);
++                write_layer("hud-layer.ppm", PORTRAIT_HUD_ATLAS_Y, PORTRAIT_HUD_LAYER_HEIGHT);
++            }
++        }
++    } else {
++        portrait_pack_ds_rgb555(texture, pixels);
++        for (unsigned y = 0; y < PORTRAIT_HEIGHT; ++y)
++            for (unsigned x = 0; x < PORTRAIT_WIDTH; ++x)
++                assert(texture[index_of(x, y)] == rgb565(pixels[y * PORTRAIT_WIDTH + x]));
++        if (layers.stage)
++            ++world_only;
++        else if (split_frames)
++            ++full_after;
++        else
++            ++full_before;
++    }
++    __real_pal_present(pixels, width, height);
++}
+diff --git a/tools/test_portrait.c b/tools/test_portrait.c
+new file mode 100644
+index 0000000..3925f9f
+--- /dev/null
++++ b/tools/test_portrait.c
+@@ -0,0 +1,56 @@
++#include "portrait.h"
++
++#include <assert.h>
++#include <stddef.h>
++#include <stdio.h>
++
++int main(void)
++{
++    static uint16_t source[PORTRAIT_WIDTH * PORTRAIT_HEIGHT];
++    static uint16_t texture[PORTRAIT_TEXTURE_WIDTH * PORTRAIT_TEXTURE_HEIGHT];
++
++    for (size_t i = 0; i < sizeof(source) / sizeof(*source); ++i) {
++        source[i] = (uint16_t)(i ^ (i >> 16));
++    }
++    for (size_t i = 0; i < sizeof(texture) / sizeof(*texture); ++i) {
++        texture[i] = 0xabcd;
++    }
++    portrait_pack_rgb565(texture, source);
++
++    for (unsigned y = 0; y < PORTRAIT_TEXTURE_HEIGHT; ++y) {
++        for (unsigned x = 0; x < PORTRAIT_TEXTURE_WIDTH; ++x) {
++            unsigned index = (x / 8 + (y / 8) * (PORTRAIT_TEXTURE_WIDTH / 8)) * 64;
++            for (unsigned bit = 0; bit < 3; ++bit) {
++                index |= ((x >> bit) & 1u) << (2 * bit);
++                index |= ((y >> bit) & 1u) << (2 * bit + 1);
++            }
++            const uint16_t expected = (x < PORTRAIT_WIDTH && y < PORTRAIT_HEIGHT)
++                ? source[y * PORTRAIT_WIDTH + x] : 0xabcd;
++            assert(texture[index] == expected);
++        }
++    }
++    assert(PORTRAIT_OUTPUT_WIDTH * PORTRAIT_HEIGHT == PORTRAIT_OUTPUT_HEIGHT * PORTRAIT_WIDTH);
++    assert(PORTRAIT_OUTPUT_HEIGHT == 240);
++    assert(PORTRAIT_HUD_HEIGHT % 8 == 0);
++    assert(PORTRAIT_STAGE_HEIGHT == PORTRAIT_OUTPUT_HEIGHT);
++    source[0] = 0x801f; // red
++    source[1] = 0x83e0; // green
++    source[2] = 0xfc00; // blue
++    source[3] = 0xffff; // white
++    portrait_pack_ds_rgb555(texture, source);
++    assert(texture[0] == 0xf800);
++    assert(texture[1] == 0x07e0);
++    assert(texture[4] == 0x001f);
++    assert(texture[5] == 0xffff);
++    static uint16_t hud[PORTRAIT_WIDTH * PORTRAIT_HUD_LAYER_HEIGHT];
++    static uint16_t tail[PORTRAIT_WIDTH * (PORTRAIT_STAGE_END - PORTRAIT_HUD_LOWER_Y)];
++    assert(portrait_pack_layers(texture, source, hud, tail));
++    assert(!portrait_pack_layers(texture, source, hud, tail));
++    source[PORTRAIT_HUD_HEIGHT * PORTRAIT_WIDTH] ^= 1;
++    tail[0] ^= 1;
++    assert(!portrait_pack_layers(texture, source, hud, tail));
++    hud[PORTRAIT_WIDTH * PORTRAIT_HUD_LAYER_HEIGHT - 1] ^= 1;
++    assert(portrait_pack_layers(texture, source, hud, tail));
++    puts("portrait: pixel order, padding, aspect ratio and HUD atlas passed");
++    return 0;
++}
+diff --git a/tools/trace_nanojava_draw.c b/tools/trace_nanojava_draw.c
+new file mode 100644
+index 0000000..6a74172
+--- /dev/null
++++ b/tools/trace_nanojava_draw.c
+@@ -0,0 +1,235 @@
++/* Linux host diagnostic. Log drawing calls without modifying VM state. */
++#include <inttypes.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "midp/gfx.h"
++#include "pal/pal.h"
++#include "vm/vm.h"
++
++static FILE *trace;
++static NativeFn original_draw_region;
++static NativeFn original_fill_rect;
++static unsigned int frame;
++static const Thread *draw_thread;
++
++/* Persistent drawing surface because the MIDlet redraws most HUD sprites
++ * only when their state changes. The lower strip includes overlapping icons. */
++enum {
++    WIDTH = 240, HEIGHT = 320, TOP_HEIGHT = 40, STAGE_BOTTOM = 280, LOWER_Y = 277,
++    STAGE_HEIGHT = STAGE_BOTTOM - TOP_HEIGHT, HUD_HEIGHT = TOP_HEIGHT + HEIGHT - LOWER_Y,
++};
++static uint16_t hud_pixels[WIDTH * HUD_HEIGHT];
++static uint16_t stage_pixels[WIDTH * STAGE_HEIGHT];
++static Surface hud = {hud_pixels, NULL, WIDTH, HUD_HEIGHT};
++static const uint16_t *hud_target, *composited_target;
++static unsigned hud_calls;
++static bool saved_layers;
++
++static int trace_call(NativeFn original, Thread *thread, Slot *args, Slot *result)
++{
++    draw_thread = thread;
++    int status = original(thread, args, result);
++    draw_thread = NULL;
++    return status;
++}
++
++static int trace_draw_region(Thread *thread, Slot *args, Slot *result)
++{
++    return trace_call(original_draw_region, thread, args, result);
++}
++
++static int trace_fill_rect(Thread *thread, Slot *args, Slot *result)
++{
++    return trace_call(original_fill_rect, thread, args, result);
++}
++
++void __real_native_register(const NativeEntry *table);
++void __wrap_native_register(const NativeEntry *table)
++{
++    static const NativeEntry draw_hook[] = {
++        {"javax/microedition/lcdui/Graphics", "drawRegion0", NULL, trace_draw_region},
++        {"javax/microedition/lcdui/Graphics", "fillRect", NULL, trace_fill_rect},
++        {0},
++    };
++    for (const NativeEntry *entry = table; entry->cls; ++entry) {
++        if (strcmp(entry->cls, draw_hook[0].cls) != 0)
++            continue;
++        if (strcmp(entry->name, draw_hook[0].name) == 0)
++            original_draw_region = entry->fn;
++        if (strcmp(entry->name, draw_hook[1].name) == 0)
++            original_fill_rect = entry->fn;
++        if (original_draw_region && original_fill_rect && !trace) {
++            const char *path = getenv("NANOJAVA_DRAW_TRACE");
++            if (path) {
++                trace = fopen(path, "w");
++                if (!trace) {
++                    perror(path);
++                    exit(EXIT_FAILURE);
++                }
++                fputs("call\tframe\tms\ttarget\tclip\tsource\tregion\tdest\ttransform\tjava_stack\n",
++                      trace);
++                __real_native_register(draw_hook);
++            }
++            break;
++        }
++    }
++    __real_native_register(table);
++}
++
++/* This profile is for the locally tested JAR 1.0.2 only. */
++static bool hud_call(const Surface *dst)
++{
++    if (!draw_thread || dst->w != WIDTH || dst->h != HEIGHT)
++        return false;
++    for (int i = draw_thread->depth - 1; i > 0; --i) {
++        const Method *method = draw_thread->frames[i].m;
++        const Frame *owner = &draw_thread->frames[i - 1];
++        if (strcmp(method->cls->name, "i") == 0 && strcmp(method->name, "af") == 0 &&
++            strcmp(method->desc, "()V") == 0 && owner->m->cls == method->cls &&
++            strcmp(owner->m->name, "V") == 0 && strcmp(owner->m->desc, "()V") == 0 &&
++            (uintptr_t)owner->pc - (uintptr_t)owner->m->code == 1910) {
++            if (hud_target != dst->px) {
++                memset(hud_pixels, 0, sizeof hud_pixels);
++                hud_target = dst->px;
++            }
++            if (!hud_calls)
++                memcpy(stage_pixels, dst->px + TOP_HEIGHT * WIDTH, sizeof stage_pixels);
++            ++hud_calls;
++            return true;
++        }
++    }
++    return false;
++}
++
++static void write_layer(const char *path, const uint16_t *pixels, int height)
++{
++    FILE *out = fopen(path, "wb");
++    if (!out) {
++        perror(path);
++        exit(EXIT_FAILURE);
++    }
++    fprintf(out, "P6\n%d %d\n255\n", WIDTH, height);
++    for (int i = 0; i < WIDTH * height; ++i) {
++        const uint32_t color = gfx_unpack(pixels[i]);
++        const unsigned char rgb[] = {color >> 16, color >> 8, color};
++        fwrite(rgb, 1, sizeof rgb, out);
++    }
++    if (ferror(out)) {
++        perror(path);
++        exit(EXIT_FAILURE);
++    }
++    if (fclose(out) != 0) {
++        perror(path);
++        exit(EXIT_FAILURE);
++    }
++}
++
++static Clip hud_clip(const Clip *clip, int top, int bottom, int offset)
++{
++    int y1 = clip->y1 > top ? clip->y1 : top;
++    int y2 = clip->y2 < bottom ? clip->y2 : bottom;
++    return (Clip){clip->x1, y1 - offset, clip->x2, y2 - offset};
++}
++
++void __real_gfx_fill_rect(Surface *dst, const Clip *clip, int x, int y, int w, int h,
++                          uint16_t color);
++void __wrap_gfx_fill_rect(Surface *dst, const Clip *clip, int x, int y, int w, int h,
++                          uint16_t color)
++{
++    if (hud_call(dst)) {
++        Clip top = hud_clip(clip, 0, TOP_HEIGHT, 0);
++        Clip bottom = hud_clip(clip, LOWER_Y, HEIGHT, LOWER_Y - TOP_HEIGHT);
++        __real_gfx_fill_rect(&hud, &top, x, y, w, h, color);
++        __real_gfx_fill_rect(&hud, &bottom, x, y - (LOWER_Y - TOP_HEIGHT), w, h, color);
++    }
++    __real_gfx_fill_rect(dst, clip, x, y, w, h, color);
++}
++
++static void log_application_stack(const Thread *thread)
++{
++    for (int i = thread->depth - 1; i >= 0; --i) {
++        const Frame *call = &thread->frames[i];
++        const Method *method = call->m;
++        const char *name = method->cls->name;
++        if (strncmp(name, "javax/", 6) == 0 || strncmp(name, "java/", 5) == 0 ||
++            strncmp(name, "nanojava/", 9) == 0)
++            continue;
++        fprintf(trace, "\t%s.%s%s@%" PRIuPTR, name, method->name, method->desc,
++                (uintptr_t)call->pc - (uintptr_t)method->code);
++    }
++}
++
++void __real_gfx_blit(Surface *dst, const Clip *clip, const Surface *src, int sx, int sy,
++                     int w, int h, int transform, int x, int y);
++void __wrap_gfx_blit(Surface *dst, const Clip *clip, const Surface *src, int sx, int sy,
++                     int w, int h, int transform, int x, int y)
++{
++    if (draw_thread) {
++        fprintf(trace, "blit\t%u\t%" PRId64 "\t%p:%dx%d\t%d,%d,%d,%d\t%p:%dx%d"
++                "\t%d,%d,%d,%d\t%d,%d\t%d",
++                frame, (int64_t)pal_time_ms(), (void *)dst->px, dst->w, dst->h,
++                clip->x1, clip->y1, clip->x2, clip->y2, (void *)src->px, src->w, src->h,
++                sx, sy, w, h, x, y, transform);
++        log_application_stack(draw_thread);
++        fputc('\n', trace);
++        if (hud_call(dst)) {
++            Clip top = hud_clip(clip, 0, TOP_HEIGHT, 0);
++            Clip bottom = hud_clip(clip, LOWER_Y, HEIGHT, LOWER_Y - TOP_HEIGHT);
++            __real_gfx_blit(&hud, &top, src, sx, sy, w, h, transform, x, y);
++            __real_gfx_blit(&hud, &bottom, src, sx, sy, w, h, transform, x,
++                            y - (LOWER_Y - TOP_HEIGHT));
++        }
++        if (hud_calls && src->px == hud_target && dst->w == WIDTH && dst->h == HEIGHT &&
++            sx == 0 && sy == 0 && w == WIDTH && h == HEIGHT && x == 0 && y == 0 &&
++            transform == TRANS_NONE)
++            composited_target = dst->px;
++    }
++    __real_gfx_blit(dst, clip, src, sx, sy, w, h, transform, x, y);
++}
++
++void __real_pal_present(const uint16_t *pixels, int width, int height);
++void __wrap_pal_present(const uint16_t *pixels, int width, int height)
++{
++    if (trace) {
++        if (hud_calls && composited_target == pixels && width == WIDTH && height == HEIGHT) {
++            /* The three overlap rows contain the world under transparent HUD pixels. */
++            unsigned hud_mismatch = 0, stage_mismatch = 0, overlap = 0;
++            for (int y = 0; y < HEIGHT; ++y) {
++                const uint16_t *original = pixels + y * WIDTH;
++                if (y >= TOP_HEIGHT && y < STAGE_BOTTOM) {
++                    const uint16_t *layer = stage_pixels + (y - TOP_HEIGHT) * WIDTH;
++                    for (int x = 0; x < WIDTH; ++x) {
++                        const bool changed = ((layer[x] ^ original[x]) & 0x7fff) != 0;
++                        if (y < LOWER_Y)
++                            stage_mismatch += changed;
++                        else
++                            overlap += changed;
++                    }
++                } else {
++                    const int hud_y = y < TOP_HEIGHT ? y : y - LOWER_Y + TOP_HEIGHT;
++                    const uint16_t *layer = hud_pixels + hud_y * WIDTH;
++                    for (int x = 0; x < WIDTH; ++x)
++                        hud_mismatch += ((layer[x] ^ original[x]) & 0x7fff) != 0;
++                }
++            }
++            if (!saved_layers && !hud_mismatch && !stage_mismatch && overlap) {
++                write_layer("stage-layer.ppm", stage_pixels, STAGE_HEIGHT);
++                write_layer("hud-layer.ppm", hud_pixels, HUD_HEIGHT);
++                saved_layers = true;
++            }
++            fprintf(trace, "hud\t%u\t%" PRId64 "\t%u\t%u\t%u\t%u\n",
++                    frame, (int64_t)pal_time_ms(), hud_calls, hud_mismatch, stage_mismatch, overlap);
++        } else {
++            hud_target = NULL;
++        }
++        fprintf(trace, "present\t%u\t%" PRId64 "\t%p:%dx%d\n", frame++,
++                (int64_t)pal_time_ms(), (const void *)pixels, width, height);
++        fflush(trace);
++        hud_calls = 0;
++        composited_target = NULL;
++    }
++    __real_pal_present(pixels, width, height);
++}
